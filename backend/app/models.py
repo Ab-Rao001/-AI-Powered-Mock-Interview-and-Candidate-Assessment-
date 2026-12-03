@@ -1,0 +1,318 @@
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def new_id():
+    return str(uuid.uuid4())
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    full_name: Mapped[str] = mapped_column(String(150))
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    education: Mapped[str] = mapped_column(String(255), default="")
+    field_of_study: Mapped[str] = mapped_column(String(255), default="")
+    experience_level: Mapped[str] = mapped_column(String(50), default="Fresh graduate")
+    preferred_category: Mapped[str] = mapped_column(String(50), default="technical")
+    target_role_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("job_roles.id"), nullable=True)
+    consent_audio: Mapped[bool] = mapped_column(Boolean, default=False)
+    consent_video: Mapped[bool] = mapped_column(Boolean, default=False)
+    consent_profile_analysis: Mapped[bool] = mapped_column(Boolean, default=False)
+    theme: Mapped[str] = mapped_column(String(20), default="auto")
+    notify_email: Mapped[bool] = mapped_column(Boolean, default=True)
+    practice_reminders: Mapped[bool] = mapped_column(Boolean, default=False)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    professional_summary: Mapped[str] = mapped_column(Text, default="")
+    profile_links: Mapped[str] = mapped_column(Text, default="")
+
+    resumes: Mapped[list["Resume"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    syllabi: Mapped[list["Syllabus"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    interviews: Mapped[list["Interview"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    notifications: Mapped[list["Notification"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class EmailToken(Base):
+    __tablename__ = "email_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    token: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(20))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class JobRole(Base):
+    __tablename__ = "job_roles"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    role_name: Mapped[str] = mapped_column(String(150), unique=True)
+    category: Mapped[str] = mapped_column(String(50))
+    description: Mapped[str] = mapped_column(Text, default="")
+    requirements: Mapped[str] = mapped_column(Text, default="")
+    coding_role: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    sources: Mapped[list["ResearchSource"]] = relationship(back_populates="role", cascade="all, delete-orphan")
+
+
+class ResearchSource(Base):
+    __tablename__ = "research_sources"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    job_role_id: Mapped[str] = mapped_column(String(36), ForeignKey("job_roles.id", ondelete="CASCADE"))
+    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    source_title: Mapped[str] = mapped_column(String(255))
+    source_url: Mapped[str] = mapped_column(Text, default="")
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    relevant_content: Mapped[str] = mapped_column(Text, default="")
+    publication_date: Mapped[str] = mapped_column(String(40), default="")
+
+    role: Mapped["JobRole"] = relationship(back_populates="sources")
+
+
+class Resume(Base):
+    __tablename__ = "resumes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    file_name: Mapped[str] = mapped_column(String(255))
+    file_path: Mapped[str] = mapped_column(Text)
+    extracted_text: Mapped[str] = mapped_column(Text, default="")
+    sections_json: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(30), default="processed")
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped["User"] = relationship(back_populates="resumes")
+    analyses: Mapped[list["ResumeAnalysis"]] = relationship(back_populates="resume", cascade="all, delete-orphan")
+
+
+class ResumeAnalysis(Base):
+    __tablename__ = "resume_analyses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    resume_id: Mapped[str] = mapped_column(String(36), ForeignKey("resumes.id", ondelete="CASCADE"))
+    job_role_id: Mapped[str] = mapped_column(String(36), ForeignKey("job_roles.id"))
+    match_score: Mapped[float] = mapped_column(Float, default=0)
+    strengths: Mapped[str] = mapped_column(Text, default="[]")
+    improvement_areas: Mapped[str] = mapped_column(Text, default="[]")
+    missing_skills: Mapped[str] = mapped_column(Text, default="[]")
+    suggestions: Mapped[str] = mapped_column(Text, default="[]")
+    profile_findings: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    resume: Mapped["Resume"] = relationship(back_populates="analyses")
+    role: Mapped["JobRole"] = relationship()
+
+
+class Syllabus(Base):
+    __tablename__ = "syllabi"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(255))
+    file_name: Mapped[str] = mapped_column(String(255), default="")
+    file_path: Mapped[str] = mapped_column(Text, default="")
+    extracted_text: Mapped[str] = mapped_column(Text, default="")
+    topics_json: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(30), default="processed")
+    error_message: Mapped[str] = mapped_column(Text, default="")
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped["User"] = relationship(back_populates="syllabi")
+
+
+class Interview(Base):
+    __tablename__ = "interviews"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    job_role_id: Mapped[str] = mapped_column(String(36), ForeignKey("job_roles.id"))
+    syllabus_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("syllabi.id"), nullable=True)
+    resume_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("resumes.id"), nullable=True)
+    interview_type: Mapped[str] = mapped_column(String(50))
+    difficulty: Mapped[str] = mapped_column(String(30), default="Intermediate")
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=25)
+    answer_mode: Mapped[str] = mapped_column(String(20), default="video")
+    coding_language: Mapped[str] = mapped_column(String(30), default="JavaScript")
+    question_source: Mapped[str] = mapped_column(String(30), default="mixed")
+    status: Mapped[str] = mapped_column(String(30), default="scheduled")
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    selected_topics: Mapped[str] = mapped_column(Text, default="[]")
+
+    user: Mapped["User"] = relationship(back_populates="interviews")
+    role: Mapped["JobRole"] = relationship()
+    questions: Mapped[list["Question"]] = relationship(back_populates="interview", cascade="all, delete-orphan")
+    assessment: Mapped["Assessment | None"] = relationship(back_populates="interview", uselist=False, cascade="all, delete-orphan")
+    delivery_samples: Mapped[list["DeliverySample"]] = relationship(back_populates="interview", cascade="all, delete-orphan")
+
+
+class Question(Base):
+    __tablename__ = "questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"))
+    question_text: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(100), default="")
+    difficulty: Mapped[str] = mapped_column(String(30), default="Intermediate")
+    topic: Mapped[str] = mapped_column(String(150), default="")
+    reference_points: Mapped[str] = mapped_column(Text, default="")
+    source_title: Mapped[str] = mapped_column(String(255), default="")
+    source_url: Mapped[str] = mapped_column(Text, default="")
+    is_followup: Mapped[bool] = mapped_column(Boolean, default=False)
+    parent_question_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    is_coding: Mapped[bool] = mapped_column(Boolean, default=False)
+    code_example: Mapped[str] = mapped_column(Text, default="")
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    asked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    interview: Mapped["Interview"] = relationship(back_populates="questions")
+    response: Mapped["InterviewResponse | None"] = relationship(back_populates="question", uselist=False, cascade="all, delete-orphan")
+
+
+class InterviewResponse(Base):
+    __tablename__ = "interview_responses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"))
+    question_id: Mapped[str] = mapped_column(String(36), ForeignKey("questions.id", ondelete="CASCADE"), unique=True)
+    answer_text: Mapped[str] = mapped_column(Text, default="")
+    answer_mode: Mapped[str] = mapped_column(String(20), default="text")
+    duration_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    transcript_confidence: Mapped[float] = mapped_column(Float, default=1.0)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    question: Mapped["Question"] = relationship(back_populates="response")
+    speech: Mapped["SpeechAnalysis | None"] = relationship(back_populates="response", uselist=False, cascade="all, delete-orphan")
+    scores: Mapped[list["AnswerScore"]] = relationship(back_populates="response", cascade="all, delete-orphan")
+
+
+class SpeechAnalysis(Base):
+    __tablename__ = "speech_analyses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    response_id: Mapped[str] = mapped_column(String(36), ForeignKey("interview_responses.id", ondelete="CASCADE"), unique=True)
+    words_per_minute: Mapped[float] = mapped_column(Float, default=0)
+    filler_count: Mapped[int] = mapped_column(Integer, default=0)
+    filler_words: Mapped[str] = mapped_column(Text, default="")
+    clarity_feedback: Mapped[str] = mapped_column(Text, default="")
+    pace_feedback: Mapped[str] = mapped_column(Text, default="")
+    pause_observations: Mapped[str] = mapped_column(Text, default="")
+    filler_word_observations: Mapped[str] = mapped_column(Text, default="")
+
+    response: Mapped["InterviewResponse"] = relationship(back_populates="speech")
+
+
+class DeliverySample(Base):
+    __tablename__ = "delivery_samples"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"))
+    brightness: Mapped[float] = mapped_column(Float, default=0)
+    motion: Mapped[float] = mapped_column(Float, default=0)
+    face_detected: Mapped[bool] = mapped_column(Boolean, default=False)
+    face_centered: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    interview: Mapped["Interview"] = relationship(back_populates="delivery_samples")
+
+
+class AnswerScore(Base):
+    __tablename__ = "answer_scores"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    response_id: Mapped[str] = mapped_column(String(36), ForeignKey("interview_responses.id", ondelete="CASCADE"))
+    relevance: Mapped[float] = mapped_column(Float, default=0)
+    accuracy: Mapped[float] = mapped_column(Float, default=0)
+    completeness: Mapped[float] = mapped_column(Float, default=0)
+    communication: Mapped[float] = mapped_column(Float, default=0)
+    comments: Mapped[str] = mapped_column(Text, default="")
+    rewrite: Mapped[str] = mapped_column(Text, default="")
+    low_confidence: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    response: Mapped["InterviewResponse"] = relationship(back_populates="scores")
+
+
+class Assessment(Base):
+    __tablename__ = "assessments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"), unique=True)
+    overall_score: Mapped[float] = mapped_column(Float, default=0)
+    feedback: Mapped[str] = mapped_column(Text, default="")
+    confidence_level: Mapped[float | None] = mapped_column(Float, nullable=True)
+    nervousness_level: Mapped[float | None] = mapped_column(Float, nullable=True)
+    engagement_level: Mapped[float | None] = mapped_column(Float, nullable=True)
+    delivery_confidence: Mapped[float] = mapped_column(Float, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    interview: Mapped["Interview"] = relationship(back_populates="assessment")
+    details: Mapped[list["AssessmentDetail"]] = relationship(back_populates="assessment", cascade="all, delete-orphan")
+    report: Mapped["Report | None"] = relationship(back_populates="assessment", uselist=False, cascade="all, delete-orphan")
+
+
+class AssessmentDetail(Base):
+    __tablename__ = "assessment_details"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    assessment_id: Mapped[str] = mapped_column(String(36), ForeignKey("assessments.id", ondelete="CASCADE"))
+    criterion: Mapped[str] = mapped_column(String(100))
+    score: Mapped[float] = mapped_column(Float, default=0)
+    comments: Mapped[str] = mapped_column(Text, default="")
+
+    assessment: Mapped["Assessment"] = relationship(back_populates="details")
+
+
+class Report(Base):
+    __tablename__ = "reports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    assessment_id: Mapped[str] = mapped_column(String(36), ForeignKey("assessments.id", ondelete="CASCADE"), unique=True)
+    report_content: Mapped[str] = mapped_column(Text, default="{}")
+    pdf_path: Mapped[str] = mapped_column(Text, default="")
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    assessment: Mapped["Assessment"] = relationship(back_populates="report")
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    message: Mapped[str] = mapped_column(Text)
+    link: Mapped[str] = mapped_column(String(255), default="")
+    read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped["User"] = relationship(back_populates="notifications")
+
+
+class SupportMessage(Base):
+    __tablename__ = "support_messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    email: Mapped[str] = mapped_column(String(255))
+    subject: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

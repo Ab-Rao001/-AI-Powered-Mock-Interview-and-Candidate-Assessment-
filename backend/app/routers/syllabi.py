@@ -1,0 +1,84 @@
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy.orm import Session
+
+from app.config import STORAGE_DIR
+from app.database import get_db
+from app.deps import get_current_user
+from app.models import Syllabus, User
+from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, topics_from_text
+
+router = APIRouter(prefix="/api/syllabi", tags=["syllabi"])
+
+
+def _out(row: Syllabus) -> dict:
+    return {
+        "id": row.id,
+        "title": row.title,
+        "file_name": row.file_name,
+        "status": row.status,
+        "error_message": row.error_message,
+        "topics": loads(row.topics_json, []),
+        "preview": (row.extracted_text or "")[:800],
+        "uploaded_at": row.uploaded_at.isoformat(),
+    }
+
+
+@router.get("")
+def list_syllabi(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.query(Syllabus).filter(Syllabus.user_id == user.id).order_by(Syllabus.uploaded_at.desc()).all()
+    return [_out(r) for r in rows]
+
+
+@router.post("")
+async def upload_syllabus(
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not file.filename or not extension_ok(file.filename, allow_txt=True):
+        raise HTTPException(400, "Upload a PDF, DOCX, or TXT file")
+    try:
+        data = await read_upload(file)
+        path = save_upload(STORAGE_DIR / "syllabi", file.filename, data)
+        text = extract_text(path)
+    except UploadTooLarge as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, "The file could not be read.") from exc
+    if len(text) < 40:
+        path.unlink(missing_ok=True)
+        raise HTTPException(400, "No extractable content. Upload a text-based document.")
+    topics = topics_from_text(text)
+    if not topics:
+        path.unlink(missing_ok=True)
+        raise HTTPException(400, "Topics could not be identified. Add headings to the document.")
+    row = Syllabus(
+        user_id=user.id,
+        title=(title or file.filename).strip()[:255],
+        file_name=file.filename,
+        file_path=str(path),
+        extracted_text=text,
+        topics_json=dumps(topics),
+        status="processed",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _out(row)
+
+
+@router.delete("/{syllabus_id}")
+def delete_syllabus(syllabus_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.get(Syllabus, syllabus_id)
+    if not row or row.user_id != user.id:
+        raise HTTPException(404, "Study material not found")
+    if row.file_path:
+        Path(row.file_path).unlink(missing_ok=True)
+    db.delete(row)
+    db.commit()
+    return {"message": "Study material removed"}

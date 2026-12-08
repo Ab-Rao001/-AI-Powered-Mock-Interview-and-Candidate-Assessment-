@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.config import STORAGE_DIR
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import Syllabus, User
+from app.models import Interview, Syllabus, User
 from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, topics_from_text, validate_upload_content
 
 router = APIRouter(prefix="/api/syllabi", tags=["syllabi"])
@@ -78,8 +78,9 @@ def delete_syllabus(syllabus_id: str, user: User = Depends(get_current_user), db
     row = db.get(Syllabus, syllabus_id)
     if not row or row.user_id != user.id:
         raise HTTPException(404, "Study material not found")
-    if row.file_path:
-        Path(row.file_path).unlink(missing_ok=True)
+    db.query(Interview).filter(Interview.syllabus_id == row.id).update({Interview.syllabus_id: None}, synchronize_session=False)
     db.delete(row)
     db.commit()
+    if row.file_path:
+        Path(row.file_path).unlink(missing_ok=True)
     return {"message": "Study material removed"}

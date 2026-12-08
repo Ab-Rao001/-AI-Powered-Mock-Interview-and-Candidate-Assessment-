@@ -1,0 +1,4 @@
+import { fmtDate, scoreColor } from '../lib/api'
+import { PageTitle, Empty } from '../components/ui'
+
+export default function ReportsPage({ reports, onOpen }) { return <><PageTitle eyebrow="REFLECT AND IMPROVE" title="Your reports" description="Review the feedback and recommendations from completed interviews."/><section className="panel">{reports.length ? <div className="report-grid">{reports.map(r => <button className="report-card" key={r.id} onClick={() => onOpen(r.id)}><div className="report-card-top"><span className="report-icon">✧</span><span className={`score-pill ${scoreColor(r.overall_score)}`}>{r.overall_score}%</span></div><h3>{r.role || 'Interview report'}</h3><p>{r.interview_type}</p><div className="report-card-foot"><span>{fmtDate(r.generated_at)}</span><b>View report →</b></div></button>)}</div> : <Empty icon="▥" title="Your reports will live here" text="Complete a practice interview to receive your first performance report."/>}</section></> }

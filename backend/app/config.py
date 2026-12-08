@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.0-flash"
+    llm_timeout_seconds: float = 30
+    # Optional live web search for role research. Off unless a key is configured.
+    tavily_api_key: str = ""
     max_upload_bytes: int = 10 * 1024 * 1024
     login_max_attempts: int = 5
     login_lock_minutes: int = 15

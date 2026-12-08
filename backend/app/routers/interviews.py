@@ -215,15 +215,28 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
         raise HTTPException(400, "Video interviews are not available yet")
     if body.answer_mode == "voice" and not user.consent_audio:
         raise HTTPException(400, "Allow voice input in Settings before a voice or video interview")
+    if body.question_source not in {"mixed", "role", "syllabus", "bank"}:
+        raise HTTPException(400, "Unknown question source")
+    if body.coding_language not in {"JavaScript", "Python", "Java", "C++"}:
+        raise HTTPException(400, "Unknown coding language")
+    if len(body.selected_topics) > 24 or any(len(t) > 150 for t in body.selected_topics):
+        raise HTTPException(400, "Choose up to 24 topics")
+    scheduled_at = body.scheduled_at
+    if not body.start_now:
+        if scheduled_at is None:
+            raise HTTPException(400, "Choose a date and time for the scheduled interview")
+        if scheduled_at.tzinfo is None:
+            scheduled_at = scheduled_at.replace(tzinfo=timezone.utc)
+        if scheduled_at <= datetime.now(timezone.utc):
+            raise HTTPException(400, "Choose a future date and time")
     syllabus = None
     if body.syllabus_id:
         syllabus = db.get(Syllabus, body.syllabus_id)
         if not syllabus or syllabus.user_id != user.id:
             raise HTTPException(400, "Study material not found")
-        if body.question_source == "syllabus":
-            available = set(loads(syllabus.topics_json, []))
-            if body.selected_topics and not set(body.selected_topics).intersection(available) and body.selected_topics[0] not in available:
-                raise HTTPException(400, "Choose topics from the uploaded study material")
+        available = set(loads(syllabus.topics_json, []))
+        if any(topic not in available for topic in body.selected_topics):
+            raise HTTPException(400, "Choose topics from the uploaded study material")
     resume = None
     if body.resume_id:
         resume = db.get(Resume, body.resume_id)
@@ -256,7 +269,7 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
         coding_language=body.coding_language,
         question_source=body.question_source,
         status=status,
-        scheduled_at=body.scheduled_at,
+        scheduled_at=scheduled_at,
         started_at=datetime.now(timezone.utc) if body.start_now else None,
         selected_topics=dumps(body.selected_topics),
     )

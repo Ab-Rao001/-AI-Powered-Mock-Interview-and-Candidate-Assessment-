@@ -39,6 +39,8 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     professional_summary: Mapped[str] = mapped_column(Text, default="")
     profile_links: Mapped[str] = mapped_column(Text, default="")
+    # Incremented on password change/reset; tokens carrying an older version are rejected.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     resumes: Mapped[list["Resume"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     syllabi: Mapped[list["Syllabus"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -50,7 +52,7 @@ class EmailToken(Base):
     __tablename__ = "email_tokens"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     token: Mapped[str] = mapped_column(String(128), unique=True, index=True)
     purpose: Mapped[str] = mapped_column(String(20))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -74,13 +76,15 @@ class ResearchSource(Base):
     __tablename__ = "research_sources"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    job_role_id: Mapped[str] = mapped_column(String(36), ForeignKey("job_roles.id", ondelete="CASCADE"))
-    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    job_role_id: Mapped[str] = mapped_column(String(36), ForeignKey("job_roles.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
     source_title: Mapped[str] = mapped_column(String(255))
     source_url: Mapped[str] = mapped_column(Text, default="")
     retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     relevant_content: Mapped[str] = mapped_column(Text, default="")
     publication_date: Mapped[str] = mapped_column(String(40), default="")
+    # "live" = fetched from an external source at retrieved_at; "curated" = static reference text shipped with the app.
+    source_type: Mapped[str] = mapped_column(String(20), default="curated", server_default="curated")
 
     role: Mapped["JobRole"] = relationship(back_populates="sources")
 
@@ -89,7 +93,7 @@ class Resume(Base):
     __tablename__ = "resumes"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     file_name: Mapped[str] = mapped_column(String(255))
     file_path: Mapped[str] = mapped_column(Text)
     extracted_text: Mapped[str] = mapped_column(Text, default="")
@@ -107,7 +111,7 @@ class ResumeAnalysis(Base):
     __tablename__ = "resume_analyses"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    resume_id: Mapped[str] = mapped_column(String(36), ForeignKey("resumes.id", ondelete="CASCADE"))
+    resume_id: Mapped[str] = mapped_column(String(36), ForeignKey("resumes.id", ondelete="CASCADE"), index=True)
     job_role_id: Mapped[str] = mapped_column(String(36), ForeignKey("job_roles.id"))
     match_score: Mapped[float] = mapped_column(Float, default=0)
     strengths: Mapped[str] = mapped_column(Text, default="[]")
@@ -115,6 +119,8 @@ class ResumeAnalysis(Base):
     missing_skills: Mapped[str] = mapped_column(Text, default="[]")
     suggestions: Mapped[str] = mapped_column(Text, default="[]")
     profile_findings: Mapped[str] = mapped_column(Text, default="[]")
+    # "ai" when the LLM produced a validated analysis, otherwise "rules".
+    method: Mapped[str] = mapped_column(String(20), default="rules", server_default="rules")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     resume: Mapped["Resume"] = relationship(back_populates="analyses")
@@ -125,12 +131,15 @@ class Syllabus(Base):
     __tablename__ = "syllabi"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(255))
     file_name: Mapped[str] = mapped_column(String(255), default="")
     file_path: Mapped[str] = mapped_column(Text, default="")
     extracted_text: Mapped[str] = mapped_column(Text, default="")
     topics_json: Mapped[str] = mapped_column(Text, default="[]")
+    # [{"subject": str, "topics": [str]}]; topics_json stays the flat list used for selection.
+    subjects_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    topic_method: Mapped[str] = mapped_column(String(20), default="rules", server_default="rules")
     status: Mapped[str] = mapped_column(String(30), default="processed")
     error_message: Mapped[str] = mapped_column(Text, default="")
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -142,7 +151,7 @@ class Interview(Base):
     __tablename__ = "interviews"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     job_role_id: Mapped[str] = mapped_column(String(36), ForeignKey("job_roles.id"))
     syllabus_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("syllabi.id"), nullable=True)
     resume_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("resumes.id"), nullable=True)
@@ -170,7 +179,7 @@ class Question(Base):
     __tablename__ = "questions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"))
+    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"), index=True)
     question_text: Mapped[str] = mapped_column(Text)
     category: Mapped[str] = mapped_column(String(100), default="")
     difficulty: Mapped[str] = mapped_column(String(30), default="Intermediate")
@@ -193,7 +202,7 @@ class InterviewResponse(Base):
     __tablename__ = "interview_responses"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"))
+    interview_id: Mapped[str] = mapped_column(String(36), ForeignKey("interviews.id", ondelete="CASCADE"), index=True)
     question_id: Mapped[str] = mapped_column(String(36), ForeignKey("questions.id", ondelete="CASCADE"), unique=True)
     answer_text: Mapped[str] = mapped_column(Text, default="")
     answer_mode: Mapped[str] = mapped_column(String(20), default="text")
@@ -240,11 +249,15 @@ class AnswerScore(Base):
     __tablename__ = "answer_scores"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    response_id: Mapped[str] = mapped_column(String(36), ForeignKey("interview_responses.id", ondelete="CASCADE"))
+    response_id: Mapped[str] = mapped_column(String(36), ForeignKey("interview_responses.id", ondelete="CASCADE"), index=True)
     relevance: Mapped[float] = mapped_column(Float, default=0)
     accuracy: Mapped[float] = mapped_column(Float, default=0)
     completeness: Mapped[float] = mapped_column(Float, default=0)
     communication: Mapped[float] = mapped_column(Float, default=0)
+    subject_knowledge: Mapped[float] = mapped_column(Float, default=0, server_default="0")
+    clarity: Mapped[float] = mapped_column(Float, default=0, server_default="0")
+    # "ai" when an LLM scored the answer against the rubric, otherwise "rules".
+    method: Mapped[str] = mapped_column(String(20), default="rules", server_default="rules")
     comments: Mapped[str] = mapped_column(Text, default="")
     rewrite: Mapped[str] = mapped_column(Text, default="")
     low_confidence: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -274,7 +287,7 @@ class AssessmentDetail(Base):
     __tablename__ = "assessment_details"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    assessment_id: Mapped[str] = mapped_column(String(36), ForeignKey("assessments.id", ondelete="CASCADE"))
+    assessment_id: Mapped[str] = mapped_column(String(36), ForeignKey("assessments.id", ondelete="CASCADE"), index=True)
     criterion: Mapped[str] = mapped_column(String(100))
     score: Mapped[float] = mapped_column(Float, default=0)
     comments: Mapped[str] = mapped_column(Text, default="")
@@ -298,7 +311,7 @@ class Notification(Base):
     __tablename__ = "notifications"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     message: Mapped[str] = mapped_column(Text)
     link: Mapped[str] = mapped_column(String(255), default="")
     read: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.config import STORAGE_DIR
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import JobRole, Notification, Resume, ResumeAnalysis, User
+from app.models import Interview, JobRole, Notification, Resume, ResumeAnalysis, User
 from app.services.cv_analysis import analyze
 from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, split_sections, find_skills, validate_upload_content
 
@@ -134,7 +134,9 @@ def delete_resume(resume_id: str, user: User = Depends(get_current_user), db: Se
     row = db.get(Resume, resume_id)
     if not row or row.user_id != user.id:
         raise HTTPException(404, "Resume not found")
-    Path(row.file_path).unlink(missing_ok=True)
+    # Past interviews keep their questions and reports; they only lose the link to this file.
+    db.query(Interview).filter(Interview.resume_id == row.id).update({Interview.resume_id: None}, synchronize_session=False)
     db.delete(row)
     db.commit()
+    Path(row.file_path).unlink(missing_ok=True)
     return {"message": "Resume removed"}

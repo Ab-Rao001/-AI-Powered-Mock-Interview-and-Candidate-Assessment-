@@ -9,7 +9,7 @@ from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import EmailToken, User
-from app.security import create_access_token, hash_password, new_email_token, verify_password
+from app.security import create_access_token, hash_password, new_email_token, verify_password_or_dummy
 from app.services.mail import send_email
 from app.services.captcha import require_captcha
 
@@ -97,8 +97,21 @@ def security_config():
 def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     require_captcha(body.captcha_token, request.client.host if request.client else None)
     email = body.email.lower()
-    if db.query(User).filter(User.email == email).first():
-        raise HTTPException(400, "An account with this email already exists")
+    generic = {"message": "Account created. Verify your email before signing in.", "email_sent": False}
+    existing = db.query(User).filter(User.email == email).first()
+    if existing:
+        # Same response as a new sign-up so the endpoint cannot be used to discover registered emails.
+        # The real owner is told by email instead.
+        try:
+            generic["email_sent"] = send_email(
+                existing.email,
+                "InterviewAI sign-up attempt",
+                "Someone tried to create an InterviewAI account with this email. "
+                f"If it was you, sign in or reset your password at {settings.public_app_url}.",
+            )
+        except Exception:
+            generic["email_sent"] = False
+        return generic
     user = User(full_name=body.full_name.strip(), email=email, password_hash=hash_password(body.password))
     db.add(user)
     db.commit()
@@ -110,7 +123,7 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
         sent = send_email(user.email, "Verify your InterviewAI email", f"Open this link to verify your email:\n{link}")
     except Exception:
         sent = False
-    payload = {"message": "Account created. Verify your email before signing in.", "email_sent": sent}
+    payload = {**generic, "email_sent": sent}
     if not sent and settings.expose_dev_tokens:
         payload["verification_token"] = token
         payload["verification_url"] = link
@@ -128,7 +141,7 @@ def verify_email(body: TokenIn, db: Session = Depends(get_db)):
     user.email_verified = True
     row.used = True
     db.commit()
-    return {"message": "Email verified. You can sign in.", "access_token": create_access_token(user.id), "user": _public_user(user)}
+    return {"message": "Email verified. You can sign in.", "access_token": create_access_token(user.id, user.token_version), "user": _public_user(user)}
 
 
 @router.post("/login")
@@ -140,7 +153,7 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         locked = user.locked_until if user.locked_until.tzinfo else user.locked_until.replace(tzinfo=timezone.utc)
         if locked > now:
             raise HTTPException(429, "Too many failed attempts. Try again later.")
-    if not user or not verify_password(body.password, user.password_hash):
+    if not verify_password_or_dummy(body.password, user.password_hash if user else None):
         if user:
             user.failed_attempts += 1
             if user.failed_attempts >= settings.login_max_attempts:
@@ -153,7 +166,7 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     user.failed_attempts = 0
     user.locked_until = None
     db.commit()
-    return {"access_token": create_access_token(user.id), "token_type": "bearer", "user": _public_user(user)}
+    return {"access_token": create_access_token(user.id, user.token_version), "token_type": "bearer", "user": _public_user(user)}
 
 
 @router.post("/forgot-password")
@@ -187,6 +200,9 @@ def reset(body: ResetIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(400, "Account not found")
     user.password_hash = hash_password(body.password)
     user.email_verified = True
+    user.token_version = (user.token_version or 0) + 1
+    user.failed_attempts = 0
+    user.locked_until = None
     row.used = True
     db.commit()
     return {"message": "Password updated. You can sign in."}

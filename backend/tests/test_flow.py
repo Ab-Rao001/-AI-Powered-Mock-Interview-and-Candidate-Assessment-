@@ -51,7 +51,9 @@ def test_register_duplicate_and_login_lock_path():
         "/api/auth/register",
         json={"full_name": "Areeba Khan", "email": "areeba@example.com", "password": "password123"},
     )
-    assert dup.status_code == 400
+    # Duplicate sign-up looks identical to a new one (no account enumeration) but issues no token.
+    assert dup.status_code == 200
+    assert "verification_token" not in dup.json()
 
 
 def test_resume_interview_report(tmp_path, monkeypatch):

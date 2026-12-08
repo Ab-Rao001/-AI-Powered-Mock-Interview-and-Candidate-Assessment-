@@ -6,27 +6,29 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import User
-from app.security import hash_password, verify_password
+from app.models import JobRole, User
+from app.security import create_access_token, hash_password, verify_password
+
+EXPERIENCE_LEVELS = {"Student", "Fresh graduate", "Entry level", "Experienced"}
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
 
 
 class ProfileIn(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=150)
-    education: str | None = None
-    field_of_study: str | None = None
-    experience_level: str | None = None
-    preferred_category: str | None = None
-    target_role_id: str | None = None
+    education: str | None = Field(default=None, max_length=255)
+    field_of_study: str | None = Field(default=None, max_length=255)
+    experience_level: str | None = Field(default=None, max_length=50)
+    preferred_category: str | None = Field(default=None, max_length=50)
+    target_role_id: str | None = Field(default=None, max_length=36)
     consent_audio: bool | None = None
     consent_video: bool | None = None
     consent_profile_analysis: bool | None = None
-    theme: str | None = None
+    theme: str | None = Field(default=None, max_length=20)
     notify_email: bool | None = None
     practice_reminders: bool | None = None
-    professional_summary: str | None = None
-    profile_links: str | None = None
+    professional_summary: str | None = Field(default=None, max_length=4000)
+    profile_links: str | None = Field(default=None, max_length=2000)
 
 
 class PasswordIn(BaseModel):
@@ -41,8 +43,19 @@ def update_profile(body: ProfileIn, user: User = Depends(get_current_user), db: 
         raise HTTPException(400, "Preferred category must be technical or government")
     if data.get("theme") and data["theme"] not in {"auto", "light", "dark"}:
         raise HTTPException(400, "Unknown theme")
+    if data.get("experience_level") and data["experience_level"] not in EXPERIENCE_LEVELS:
+        raise HTTPException(400, "Unknown experience level")
+    if "target_role_id" in data:
+        if data["target_role_id"] and not db.get(JobRole, data["target_role_id"]):
+            raise HTTPException(400, "Select a valid job role")
+        user.target_role_id = data.pop("target_role_id") or None
     for key, value in data.items():
-        setattr(user, key, value if value is not None else "")
+        if value is None:
+            # null clears an optional text field; it never blanks the name or a boolean setting.
+            if key == "full_name" or not isinstance(getattr(user, key), str):
+                continue
+            value = ""
+        setattr(user, key, value.strip() if isinstance(value, str) else value)
     db.commit()
     db.refresh(user)
     from app.routers.auth import _public_user
@@ -55,8 +68,10 @@ def change_password(body: PasswordIn, user: User = Depends(get_current_user), db
     if not verify_password(body.current_password, user.password_hash):
         raise HTTPException(400, "Current password is incorrect")
     user.password_hash = hash_password(body.new_password)
+    # Signs out every other session; this one continues with the new token.
+    user.token_version = (user.token_version or 0) + 1
     db.commit()
-    return {"message": "Password updated"}
+    return {"message": "Password updated. Other sessions were signed out.", "access_token": create_access_token(user.id, user.token_version)}
 
 
 @router.get("/export")

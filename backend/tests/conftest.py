@@ -18,6 +18,8 @@ os.environ.update(
         "EXPOSE_DEV_TOKENS": "true",
         "OPENAI_API_KEY": "",
         "GEMINI_API_KEY": "",
+        # Trained models are exercised in test_ml.py; elsewhere tests cover the fallbacks deterministically.
+        "ML_ENABLED": "false",
         "SMTP_HOST": "",
         "SMTP_USER": "",
         "SMTP_PASSWORD": "",

@@ -7,3 +7,5 @@
 **/.env
 backend/interviewai.db
 backend/storage
+backend/ml/data
+backend/ml/cache

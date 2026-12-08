@@ -31,8 +31,16 @@ function AnalysisCard({ analysis }) {
   const findings = (analysis.strengths || []).map(item => typeof item === 'string' ? { text: item, evidence: '', category: 'strength' } : item)
   const grouped = GROUPS.map(([key, title]) => [title, findings.filter(f => (f.category || 'strength') === key)]).filter(([, list]) => list.length)
   const isAi = analysis.method === 'ai'
+  const methodText = { ai: 'AI analysis: each finding quotes your CV', model: 'Trained model: requirements matched by meaning, with the CV line as evidence' }[analysis.method] || 'Rule-based analysis (keyword matching)'
+  const fit = analysis.role_fit || {}
   return <section className="panel analysis-panel">
-    <div className="panel-heading"><div><div className="eyebrow">ROLE MATCH · {fmtDate(analysis.created_at)}</div><h2>{analysis.role_name} · {analysis.match_score}% of requirements shown</h2><p><span className={`chip ${isAi ? '' : 'muted-chip'}`}>{isAi ? 'AI analysis: each finding quotes your CV' : 'Rule-based analysis (keyword matching)'}</span></p></div><span className="score-ring" aria-label={`Match score ${analysis.match_score} percent`}>{analysis.match_score}</span></div>
+    <div className="panel-heading"><div><div className="eyebrow">ROLE MATCH · {fmtDate(analysis.created_at)}</div><h2>{analysis.role_name} · {analysis.match_score}% of requirements shown</h2><p><span className={`chip ${isAi || analysis.method === 'model' ? '' : 'muted-chip'}`}>{methodText}</span></p></div><span className="score-ring" aria-label={`Match score ${analysis.match_score} percent`}>{analysis.match_score}</span></div>
+    {fit.categories?.length > 0 && <div className="role-fit">
+      <h3>Closest job categories</h3>
+      <p className="muted">Predicted by a classifier trained on 13,000 labelled CVs (ResumeAtlas). It shows which fields your CV reads like, not how good it is.</p>
+      <ul className="fit-list">{fit.categories.map(c => <li key={c.category}><span>{c.category}</span><span className="fit-bar"><i style={{ width: `${Math.round(c.probability * 100)}%` }}/></span><b>{Math.round(c.probability * 100)}%</b></li>)}</ul>
+      {fit.fit === null || fit.fit === undefined ? <p className="muted">This role has no matching category in the training data, so no role-fit estimate is given.</p> : <p>Fit with {analysis.role_name} categories ({fit.role_categories.join(', ')}): <b>{Math.round(fit.fit * 100)}%</b></p>}
+    </div>}
     <div className="analysis-columns">
       {grouped.map(([title, list]) => <div key={title}><h3>{title}</h3><ul>{list.map((f, i) => <li key={i}>{f.text}{f.evidence && <q className="evidence">{f.evidence}</q>}</li>)}</ul></div>)}
       <div><h3>Missing or not yet shown</h3>{analysis.missing_skills?.length ? <ul>{analysis.missing_skills.map(s => <li key={s}>{s}</li>)}</ul> : <p className="muted">Every listed requirement appears in your CV.</p>}</div>

@@ -145,8 +145,10 @@ class ResumeAnalysis(Base):
     missing_skills: Mapped[str] = mapped_column(Text, default="[]")
     suggestions: Mapped[str] = mapped_column(Text, default="[]")
     profile_findings: Mapped[str] = mapped_column(Text, default="[]")
-    # "ai" when the LLM produced a validated analysis, otherwise "rules".
+    # "ai" (validated LLM findings), "model" (trained models) or "rules".
     method: Mapped[str] = mapped_column(String(20), default="rules", server_default="rules")
+    # Trained CV classifier output: {"categories": [...], "role_categories": [...], "fit": float|None}
+    role_fit: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     resume: Mapped["Resume"] = relationship(back_populates="analyses")

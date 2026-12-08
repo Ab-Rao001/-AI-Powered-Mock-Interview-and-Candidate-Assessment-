@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 30
     # Optional live web search for role research. Off unless a key is configured.
     tavily_api_key: str = ""
+    # Local trained models (app/ml). The embedding model is fetched once into ml_cache_dir.
+    ml_enabled: bool = True
+    ml_cache_dir: Path = BASE_DIR / "ml" / "cache"
     max_upload_bytes: int = 10 * 1024 * 1024
     login_max_attempts: int = 5
     login_lock_minutes: int = 15

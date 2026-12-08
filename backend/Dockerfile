@@ -7,6 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip install --no-cache-dir -r /app/backend/requirements.txt
+# Bake the sentence-embedding model (~90 MB) into the image so the API works offline.
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/all-MiniLM-L6-v2', cache_dir='/app/backend/ml/cache')"
 COPY backend /app/backend
 COPY alembic.ini /app/alembic.ini
 COPY scripts /app/scripts

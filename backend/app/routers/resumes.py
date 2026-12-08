@@ -34,6 +34,7 @@ def _resume_out(row: Resume, db: Session) -> dict:
             "suggestions": loads(latest.suggestions, []),
             "profile_findings": loads(latest.profile_findings, []),
             "method": latest.method,
+            "role_fit": loads(latest.role_fit, {}),
             "created_at": latest.created_at.isoformat(),
         }
     sections = loads(row.sections_json, {})
@@ -124,6 +125,7 @@ def analyze_resume(resume_id: str, job_role_id: str = Form(...), user: User = De
         suggestions=dumps(result["suggestions"]),
         profile_findings=dumps(result["profile_findings"]),
         method=result["method"],
+        role_fit=dumps(result["role_fit"]),
     )
     user.target_role_id = role.id
     db.add(saved)

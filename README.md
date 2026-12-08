@@ -62,12 +62,23 @@ Open the Vite URL (normally [http://localhost:5173](http://localhost:5173)). Its
 | `EXPOSE_DEV_TOKENS` | Returns verification/reset links only for local development; must be `false` in production. |
 | `PUBLIC_APP_URL`, `CORS_ORIGINS` | Deployed web origin and allowed browser origins. |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LLM_TIMEOUT_SECONDS` | Optional LLM integrations (Gemini is used first if both are set). Without a key the app uses its question bank and rule-based scoring, and reports say so. |
+| `ML_ENABLED`, `ML_CACHE_DIR` | Local trained models (default on). The embedding model (~90 MB) is downloaded into `backend/ml/cache` on first use; the Docker image includes it. |
 | `TAVILY_API_KEY` | Optional live web search for role research, restricted to official/authoritative domains. Without it, research uses Wikipedia (technical roles) and curated references labelled as such. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification, password reset and notification delivery. Required for production startup. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose's local PostgreSQL credentials. |
 | `MAX_UPLOAD_BYTES` | Maximum upload size (default 10 MB). |
 
 `.env` is ignored by Git. Do not commit secrets or real candidate data.
+
+## Trained models
+
+The backend runs its own models on the CPU, with no API key: a pretrained sentence-embedding model (all-MiniLM-L6-v2) plus models trained for this project:
+
+- **Answer scoring** and **follow-up decisions**: trained on SciEntsBank (about 5,000 human-graded answers); 0.415 macro-F1 on questions the model never saw (majority baseline 0.146).
+- **CV job category**: trained on ResumeAtlas (13,389 CVs, 43 categories); 81.4% accuracy, 93.4% top-3 on held-out CVs.
+- **Requirement matching, study-topic grouping, question ranking and retrieval** use the embedding model.
+
+Gemini/OpenAI remain optional: with a key they write feedback wording, and they take over only where no trained model applies. See [backend/ml/README.md](backend/ml/README.md) for datasets, evaluation, limitations and how to retrain.
 
 ## How the AI features stay grounded
 

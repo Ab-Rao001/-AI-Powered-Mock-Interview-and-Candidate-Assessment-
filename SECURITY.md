@@ -35,6 +35,7 @@ The screenshot is treated as a checklist reference. Controls below describe this
 | External search | Optional Tavily search is limited to an allowlist of official domains and re-checked server-side. External links open with `rel="noreferrer noopener"`. |
 | Document access | Original CV download is owner-checked; stored paths are never returned to the client. |
 | Input validation | Profile text lengths, experience level, target role, interview category, coding language, question source, topics, and future schedule times are validated server-side. |
+| Model files | Trained models in `backend/app/ml/artifacts` are joblib files, which can execute code when loaded. They are produced by `backend/ml/train_models.py`; never replace them with files from an untrusted source. Models run locally, so CV and answer text is not sent to a third party unless an LLM key is configured. |
 | CSP | Google Fonts hosts are allowed explicitly for styles and fonts; nothing else was widened. |
 
 ## Production release checklist

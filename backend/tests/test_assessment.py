@@ -61,7 +61,9 @@ def test_method_summary_never_presents_rules_as_ai():
     rules_only = assessment.method_summary([SimpleNamespace(method="rules")] * 2)
     assert rules_only["ai"] == 0 and "rule-based" in rules_only["label"]
     mixed = assessment.method_summary([SimpleNamespace(method="ai"), SimpleNamespace(method="rules")])
-    assert "1 answer(s) were scored by the AI model and 1" in mixed["label"]
+    assert "1 answer(s) by the AI language model" in mixed["label"] and "1 answer(s) by rule-based" in mixed["label"]
+    model_only = assessment.method_summary([SimpleNamespace(method="model")])
+    assert model_only["model"] == 1 and "trained answer model" in model_only["label"] and "not a final judgement" in model_only["label"]
 
 
 def test_completed_interview_report_and_progress(monkeypatch):

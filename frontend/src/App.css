@@ -23,3 +23,9 @@
 .score-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.improvement-list{margin:6px 0 12px;padding-left:18px;display:grid;gap:6px;font-size:13px;line-height:1.5}
 @media(max-width:760px){.nav-link>.nav-label-mobile{font-size:10px;width:auto;color:inherit;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;max-width:100%}}
 [data-theme=dark] .page-title h1,:root[data-theme=dark] .report-hero p{color:#e7f0ef}
+.role-fit{margin:14px 0 4px;padding:14px 16px;border:1px solid var(--line,#dbe5e4);border-radius:12px}
+.role-fit h3{margin:0 0 4px}
+.fit-list{list-style:none;padding:0;margin:10px 0;display:grid;gap:6px}
+.fit-list li{display:grid;grid-template-columns:minmax(120px,200px) 1fr 44px;gap:10px;align-items:center}
+.fit-bar{height:8px;border-radius:6px;background:var(--teal-pale,#e3f0ef);overflow:hidden}
+.fit-bar i{display:block;height:100%;background:#2f7f86}

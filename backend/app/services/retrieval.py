@@ -69,6 +69,32 @@ def rank_chunks(query: str, chunks: list[str], k: int = 3, k1: float = 1.5, b: f
     return [chunks[index] for _, index in scored[:k]]
 
 
+def hybrid_rank(query: str, chunks: list[str], k: int = 3, rrf_k: int = 60) -> list[str]:
+    """BM25 and embedding similarity combined with reciprocal-rank fusion.
+
+    Finds passages that use different wording from the query (e.g. "devolution" for
+    "18th Amendment"); falls back to BM25 alone when the embedding model is unavailable.
+    """
+    if not chunks or not query.strip():
+        return []
+    from app.ml.models import similarity  # local import: app.ml imports this module
+
+    lexical = rank_chunks(query, chunks, k=len(chunks))
+    sims = similarity([query], chunks)
+    if sims is None:
+        return lexical[:k]
+    position = {chunk: i for i, chunk in enumerate(chunks)}
+    fused: dict[int, float] = {}
+    for rank, chunk in enumerate(lexical):
+        fused[position[chunk]] = fused.get(position[chunk], 0) + 1 / (rrf_k + rank)
+    semantic_order = sorted(range(len(chunks)), key=lambda i: -sims[0][i])
+    for rank, index in enumerate(semantic_order):
+        if sims[0][index] >= 0.2 or index in fused:  # ignore passages that are unrelated in meaning too
+            fused[index] = fused.get(index, 0) + 1 / (rrf_k + rank)
+    best = sorted(fused, key=lambda i: (-fused[i], i))[:k]
+    return [chunks[i] for i in best]
+
+
 def select_context(text: str, query: str, budget: int = 2500, k: int = 4) -> str:
     """The most relevant parts of ``text`` for ``query``, within ``budget`` characters.
 
@@ -80,7 +106,7 @@ def select_context(text: str, query: str, budget: int = 2500, k: int = 4) -> str
         return text
     # Chunks are sized against the budget so the best match always fits.
     chunks = chunk_text(text, max_chars=max(200, min(900, budget // 2)))
-    picked = rank_chunks(query, chunks, k=k) or chunks[:k]
+    picked = hybrid_rank(query, chunks, k=k) or chunks[:k]
     out = []
     used = 0
     for chunk in picked:

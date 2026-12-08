@@ -1,19 +1,85 @@
 """CV-to-role analysis.
 
 The match score is always *requirement coverage*: the share of the role's listed
-requirements the CV demonstrates. It is reproducible and explainable. When an LLM is
-configured it adds qualitative findings, but every finding must quote the CV verbatim
-and quotes that do not occur in the CV are discarded, so the analysis cannot invent
-qualifications or experience.
+requirements the CV demonstrates. Requirements are matched by keywords and, with the
+embedding model, by meaning: a requirement counts when a CV line is semantically close
+to it, and that line is shown verbatim as evidence.
+
+The trained CV classifier (ResumeAtlas, 43 job categories) reports which job categories
+the CV most resembles and, where the target role maps onto those categories, how strongly.
+
+When an LLM is configured it adds qualitative findings, but every finding must quote the
+CV verbatim and quotes that do not occur in the CV are discarded, so the analysis cannot
+invent qualifications or experience.
 """
 import re
 
+from app.ml import models as ml
 from app.models import JobRole, Resume
 from app.services.documents import find_skills, loads
 from app.services.llm import complete_json
 from app.services.retrieval import quote_in_text, select_context
 
 CATEGORIES = ("qualification", "skill", "experience", "strength")
+# Cosine similarity between "experience with <requirement>" and a CV line for the line to count as
+# evidence. Calibrated on examples: related pairs scored 0.33+, unrelated ones up to about 0.22.
+SEMANTIC_MATCH = 0.3
+
+# App roles -> ResumeAtlas categories the classifier was trained on. Government roles have
+# no counterpart in that dataset, so no fit is claimed for them.
+ROLE_CATEGORIES = {
+    "Software Engineer": ["Java Developer", "Python Developer", "DotNet Developer", "Information Technology", "Testing", "DevOps"],
+    "Backend Developer": ["Java Developer", "Python Developer", "DotNet Developer", "SQL Developer", "DevOps"],
+    "Frontend Developer": ["React Developer", "Web Designing"],
+    "Web Developer": ["React Developer", "Web Designing", "Java Developer", "Python Developer", "DotNet Developer"],
+    "Data Analyst": ["Data Science", "Business Analyst", "SQL Developer", "ETL Developer"],
+    "Database Administrator": ["Database", "SQL Developer", "ETL Developer"],
+    "Programmer": ["Java Developer", "Python Developer", "DotNet Developer", "SAP Developer"],
+    "Computer Science Graduate (General)": ["Information Technology", "Java Developer", "Python Developer", "Data Science",
+                                            "Testing", "Network Security Engineer", "DevOps"],
+    "Product Manager": ["Management", "PMO", "Business Analyst", "Operations Manager"],
+    "Customer Success": ["BPO", "Sales", "Consultant"],
+}
+
+
+def cv_lines(text: str) -> list[str]:
+    """Candidate evidence lines: real lines/sentences of the CV, long enough to mean something."""
+    parts = re.split(r"\n|(?<=[.!?])\s+|\s[•|]\s", text or "")
+    return list(dict.fromkeys(p.strip(" -•\t") for p in parts if 3 <= len(p.split()) <= 60))[:400]
+
+
+def role_fit(text: str, role: JobRole) -> dict:
+    predicted = ml.classify_cv(text, top=43)
+    if not predicted:
+        return {}
+    mapped = ROLE_CATEGORIES.get(role.role_name, [])
+    fit = round(sum(p["probability"] for p in predicted if p["category"] in mapped), 3) if mapped else None
+    return {"categories": predicted[:3], "role_categories": mapped, "fit": fit}
+
+
+def _model_analysis(resume: Resume, role: JobRole, rules: dict) -> dict | None:
+    """Semantic requirement matching with verbatim evidence lines (embedding model)."""
+    text = resume.extracted_text or ""
+    if not ml.status()["embedding_model"]:
+        return None
+    lines = cv_lines(text)
+    unmatched = [r for r in requirements_of(role) if r not in rules["matched"]]
+    found = ml.semantic_matches([f"experience with {r}" for r in unmatched], lines, threshold=SEMANTIC_MATCH) if unmatched else {}
+    matches = {r: found[f"experience with {r}"] for r in unmatched if f"experience with {r}" in found}
+    matched = rules["matched"] | set(matches)
+    evidence = [{"text": f"Shows {req}", "evidence": line[:300], "category": "skill"} for req, (line, _) in matches.items()]
+    # Keyword matches get the CV line that contains the keyword as evidence too.
+    for finding in rules["strengths"]:
+        if finding["category"] == "skill" and not finding["evidence"]:
+            keyword = finding["text"].removeprefix("Shows ").lower()
+            finding = {**finding, "evidence": next((line[:300] for line in lines if keyword in line.lower()), "")}
+        evidence.append(finding)
+    missing = [r for r in requirements_of(role) if r not in matched]
+    improvements = [i for i in rules["improvement_areas"] if not i.startswith("Missing or underrepresented skills")]
+    if missing:
+        improvements.insert(0, "Missing or underrepresented skills: " + ", ".join(missing[:8]))
+    return {**rules, "matched": matched, "strengths": evidence, "missing_skills": missing,
+            "improvement_areas": improvements, "method": "model"}
 
 
 def requirements_of(role: JobRole) -> list[str]:
@@ -124,7 +190,9 @@ def _ai_analysis(resume: Resume, role: JobRole, rules: dict) -> dict | None:
 
 def analyze(resume: Resume, role: JobRole, professional_summary: str = "", profile_links: str = "", opted_in: bool = False) -> dict:
     rules = _rule_analysis(resume, role)
-    result = _ai_analysis(resume, role, rules) or rules
+    base = _model_analysis(resume, role, rules) or rules
+    result = _ai_analysis(resume, role, base) or base
+    result["role_fit"] = role_fit(resume.extracted_text or "", role)
     required = requirements_of(role)
     result["match_score"] = round(100 * len(result["matched"]) / len(required), 1) if required else 0
     result["matched_requirements"] = [r for r in required if r in result["matched"]]

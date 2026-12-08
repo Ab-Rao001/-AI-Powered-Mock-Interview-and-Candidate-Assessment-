@@ -1,10 +1,24 @@
 """Identify subjects and topics in uploaded study material.
 
-The heading heuristic always runs. With an LLM configured, the model groups the
-document's headings into subjects/topics; it sees the heading candidates plus a sample
-of the text (never the whole document), and any topic not found in the document is
-discarded.
+Order of methods (returned as ``method``):
+
+1. ``structure``: the document has subject headings (ALL CAPS, or "Unit/Chapter/Module N"),
+   so each topic heading belongs to the subject it appears under. Topics that sit before the
+   first subject are placed under the subject closest in meaning (embedding model).
+2. ``model``: no subject headings, so topic headings are grouped by meaning with the
+   sentence-embedding model (agglomerative clustering on each heading plus the text under it);
+   each group is named after its most central heading.
+3. ``ai``: no embedding model, an LLM groups the headings (it sees heading candidates and a
+   sample, never the whole document), and topics not found in the document are discarded.
+4. ``rules``: headings as a single flat list.
+
+Every subject and topic is text from the document.
 """
+import re
+
+import numpy as np
+
+from app.ml import models as ml
 from app.services.documents import topics_from_text
 from app.services.llm import complete_json
 from app.services.retrieval import chunk_text, normalise, tokens
@@ -14,16 +28,48 @@ MAX_TOPICS_PER_SUBJECT = 12
 MAX_TOPICS = 40
 
 
+SUBJECT_LINE = re.compile(r"^(unit|chapter|module|part|section|paper|week)\s*[0-9ivx]+\b", re.I)
+
+
+def _is_subject(line: str) -> bool:
+    letters = [c for c in line if c.isalpha()]
+    return bool(SUBJECT_LINE.match(line)) or (len(letters) >= 4 and line.isupper())
+
+
+def _is_heading(line: str) -> bool:
+    """Short, heading-shaped lines: not sentences (no closing punctuation), starting with a capital or number."""
+    words = line.split()
+    return (
+        2 <= len(line) <= 90 and 1 <= len(words) <= 9 and line[0].isalnum() and (line[0].isupper() or line[0].isdigit())
+        and not line.endswith((".", ",", ";", "?", "!")) and not re.search(r"https?://|@", line)
+    )
+
+
 def _heading_candidates(text: str, limit: int = 80) -> list[str]:
     out = []
     for line in text.splitlines():
-        clean = line.strip(" -\t•*#")
-        if 3 <= len(clean) <= 90 and (clean.isupper() or clean.endswith(":") or clean.istitle() or clean[:2].rstrip(".").isdigit()):
-            if clean not in out:
-                out.append(clean.rstrip(":"))
+        clean = line.strip(" -\t•*#").rstrip(":").strip()
+        if (_is_heading(clean) or _is_subject(clean)) and clean not in out:
+            out.append(clean)
         if len(out) >= limit:
             break
     return out
+
+
+def _sections(text: str) -> list[tuple[str, str]]:
+    """(heading, text under it) in document order."""
+    out, current, body = [], None, []
+    for line in text.splitlines():
+        clean = line.strip(" -\t•*#").rstrip(":").strip()
+        if clean and (_is_heading(clean) or _is_subject(clean)):
+            if current:
+                out.append((current, " ".join(body)))
+            current, body = clean, []
+        elif clean:
+            body.append(clean)
+    if current:
+        out.append((current, " ".join(body)))
+    return list({h: (h, b) for h, b in out}.values())[:MAX_TOPICS + MAX_SUBJECTS]
 
 
 def _grounded(topic: str, text_norm: str) -> bool:
@@ -34,10 +80,67 @@ def _grounded(topic: str, text_norm: str) -> bool:
     return bool(words) and all(word in text_norm for word in words)
 
 
+def _by_structure(sections: list[tuple[str, str]]) -> tuple[list[dict], list[str]] | None:
+    subjects = [h for h, _ in sections if _is_subject(h)]
+    if len(subjects) < 2:
+        return None
+    groups: dict[str, list[str]] = {name: [] for name in subjects}
+    orphans, current = [], None
+    for heading, _ in sections:
+        if heading in groups:
+            current = heading
+        elif current:
+            groups[current].append(heading)
+        else:
+            orphans.append(heading)
+    if orphans:  # topics before the first subject heading: nearest subject in meaning
+        sims = ml.similarity(orphans, subjects)
+        for i, topic in enumerate(orphans):
+            target = subjects[int(np.argmax(sims[i]))] if sims is not None else subjects[0]
+            groups[target].append(topic)
+    return _limit([{"subject": name, "topics": topics} for name, topics in groups.items() if topics])
+
+
+def _by_meaning(sections: list[tuple[str, str]]) -> tuple[list[dict], list[str]] | None:
+    if len(sections) < 4:
+        return None
+    headings = [h for h, _ in sections]
+    vectors = ml.similarity([f"{h}. {b[:300]}" for h, b in sections], [f"{h}. {b[:300]}" for h, b in sections])
+    if vectors is None:
+        return None
+    from sklearn.cluster import AgglomerativeClustering
+
+    groups = min(MAX_SUBJECTS, max(2, round(len(headings) ** 0.5)))
+    labels = AgglomerativeClustering(n_clusters=groups, metric="precomputed", linkage="average").fit_predict(1 - vectors)
+    subjects = []
+    for label in sorted(set(labels), key=lambda lab: int(np.argmax(labels == lab))):  # order of first appearance
+        members = [i for i in range(len(headings)) if labels[i] == label]
+        centre = max(members, key=lambda i: vectors[i, members].mean())
+        subjects.append({"subject": headings[centre], "topics": [headings[i] for i in members]})
+    return _limit(subjects)
+
+
+def _limit(subjects: list[dict]) -> tuple[list[dict], list[str]] | None:
+    out, flat = [], []
+    for group in subjects[:MAX_SUBJECTS]:
+        topics = [t for t in group["topics"] if t not in flat][:MAX_TOPICS_PER_SUBJECT][: MAX_TOPICS - len(flat)]
+        if topics:
+            out.append({"subject": group["subject"][:150], "topics": [t[:150] for t in topics]})
+            flat += topics
+    return (out, flat) if flat else None
+
+
 def extract_subjects(text: str, title: str = "") -> tuple[list[dict], list[str], str]:
-    """Return (subjects, flat topic list, method) where method is "ai" or "rules"."""
+    """Return (subjects, flat topic list, method): "structure", "model", "ai" or "rules"."""
     rule_topics = topics_from_text(text)
     fallback = ([{"subject": (title or "Study material")[:150], "topics": rule_topics}] if rule_topics else [], rule_topics, "rules")
+    sections = _sections(text)
+    structured = _by_structure(sections)
+    if structured:
+        return structured[0], structured[1], "structure"
+    grouped = _by_meaning(sections)
+    if grouped:
+        return grouped[0], grouped[1], "model"
     headings = _heading_candidates(text)
     sample = "\n\n".join(chunk_text(text)[:4])[:3500]
     payload = complete_json(

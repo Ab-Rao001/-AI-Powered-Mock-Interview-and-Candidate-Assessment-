@@ -1,9 +1,16 @@
 """Answer scoring against a fixed six-criterion rubric.
 
-With an LLM configured, each answer is scored against the rubric below and the result is
-validated (all six scores present, finite, 0-100). Otherwise, or if validation fails, a
-transparent rule-based estimate is used. Every score records which method produced it,
-and the report states this, so rule-based estimates are never presented as AI judgements.
+Scoring order, recorded per answer in ``AnswerScore.method``:
+
+1. ``model``: the trained answer model (app/ml) compares the answer with the question's
+   key points and predicts how correct and complete it is. It scores relevance, accuracy,
+   completeness and subject knowledge; clarity and communication are measured from the
+   writing itself (sentence length, structure, filler words). If an LLM is configured it
+   only writes the feedback text, the scores stay the model's.
+2. ``ai``: no trained model available, an LLM scores all six criteria (validated).
+3. ``rules``: neither is available, a transparent rule-based estimate.
+
+The report states which method was used, so estimates are never presented as AI judgements.
 
 Scores describe the submitted answer text only. They are practice guidance, not a measure
 of personality, honesty, or employability.
@@ -11,6 +18,7 @@ of personality, honesty, or employability.
 import math
 import re
 
+from app.ml import models as ml
 from app.models import AnswerScore, Assessment, AssessmentDetail, Interview
 from app.services.llm import complete_json
 from app.services.retrieval import tokens
@@ -78,16 +86,72 @@ def _rule_comment(scores: dict[str, float], has_points: bool) -> str:
     return comment
 
 
+def _clip(value: float) -> float:
+    return float(max(5, min(98, round(value))))
+
+
+def model_scores(probs: dict[str, float], rules: dict[str, float]) -> dict[str, float]:
+    """Turn the answer model's label probabilities into rubric scores.
+
+    Content criteria come mainly from the model; writing criteria stay measured from the text.
+    """
+    p = lambda label: probs.get(label, 0.0)  # noqa: E731
+    on_topic = 1 - p("irrelevant") - p("non_domain")
+    expected = sum(p(label) * value for label, value in ml.LABEL_VALUE.items())
+    covered = p("correct") + 0.45 * p("partially_correct_incomplete")
+    return {
+        "relevance": _clip(0.75 * (20 + 75 * on_topic) + 0.25 * rules["relevance"]),
+        "accuracy": _clip(expected),
+        "completeness": _clip(0.7 * (20 + 75 * covered) + 0.3 * rules["completeness"]),
+        "subject_knowledge": _clip(0.7 * expected + 0.3 * rules["subject_knowledge"]),
+        "clarity": rules["clarity"],
+        "communication": rules["communication"],
+    }
+
+
+def _model_comment(probs: dict[str, float], missing: list[str]) -> str:
+    top = max(probs, key=probs.get)
+    comment = {
+        "correct": "The answer covers the expected key points.",
+        "partially_correct_incomplete": "The answer is on the right track but incomplete.",
+        "contradictory": "Part of the answer conflicts with the expected key points; check the facts.",
+        "irrelevant": "The answer does not address what the question asks.",
+        "non_domain": "The answer does not engage with the subject of the question.",
+    }.get(top, "")
+    if missing and top != "correct":
+        comment += " Not yet covered: " + "; ".join(missing[:3]) + "."
+    return comment.strip()
+
+
 def score_answer(question, response, category: str) -> AnswerScore:
     """Score one answer. ``question``/``response`` only need plain attributes, so this is thread-safe."""
     answer = response.answer_text.strip()
-    scores = _rule_scores(question, answer)
-    low_conf = response.transcript_confidence < 0.6
-    if low_conf:
-        scores["relevance"] = max(scores["relevance"] - 5, 20)
-    comment = _rule_comment(scores, bool(question.reference_points))
+    reference = question.reference_points or ""
+    rules = _rule_scores(question, answer)
+    scores = rules
+    comment = _rule_comment(scores, bool(reference))
     rewrite = "Open with a one-sentence answer, then one example, then the result."
     method = "rules"
+    probs = ml.answer_label_probabilities(question.question_text, reference, answer) if reference else None
+    if probs:
+        scores = model_scores(probs, rules)
+        comment = _model_comment(probs, ml.missing_points(reference, answer))
+        method = "model"
+    low_conf = response.transcript_confidence < 0.6
+    if low_conf:
+        scores["relevance"] = max(scores["relevance"] - 5, 5)
+    if method == "model":
+        llm = complete_json(
+            "You write short, supportive feedback on one mock-interview answer. The scores were already set by a trained "
+            "model; do not change or restate them. Judge only the answer text, never personality, emotion, or employability. "
+            "Return JSON {\"comments\": 2-3 sentences of feedback, \"rewrite\": a short model outline of a stronger answer}.",
+            f"Category: {category}\nQuestion: {question.question_text}\nKey points: {reference}\nAnswer: {answer[:2500]}\n"
+            f"Model assessment: {comment}",
+        )
+        if isinstance(llm, dict):
+            comment = str(llm.get("comments") or comment)[:800]
+            rewrite = str(llm.get("rewrite") or rewrite)[:800]
+        return _score_row(response, scores, method, comment, rewrite, low_conf)
     llm = complete_json(
         "You assess one answer from a mock interview for practice feedback. Score it from 0 to 100 on each criterion of "
         f"this rubric:\n{rubric_text()}\n"
@@ -100,14 +164,18 @@ def score_answer(question, response, category: str) -> AnswerScore:
     )
     if isinstance(llm, dict):
         try:
-            model_scores = {field: float(llm[field]) for field, _ in RUBRIC.values()}
-            if all(math.isfinite(v) and 0 <= v <= 100 for v in model_scores.values()):
-                scores = model_scores
+            llm_scores = {field: float(llm[field]) for field, _ in RUBRIC.values()}
+            if all(math.isfinite(v) and 0 <= v <= 100 for v in llm_scores.values()):
+                scores = llm_scores
                 comment = str(llm.get("comments") or comment)[:800]
                 rewrite = str(llm.get("rewrite") or rewrite)[:800]
                 method = "ai"
         except (KeyError, OverflowError, TypeError, ValueError):
             pass
+    return _score_row(response, scores, method, comment, rewrite, low_conf)
+
+
+def _score_row(response, scores, method, comment, rewrite, low_conf) -> AnswerScore:
     return AnswerScore(
         response_id=response.id,
         **{field: round(scores[field], 1) for field, _ in RUBRIC.values()},
@@ -126,16 +194,28 @@ def answer_average(score: AnswerScore) -> float:
     return sum(getattr(score, field) or 0 for field in fields) / len(fields)
 
 
+METHOD_TEXT = {
+    "model": "the trained answer model (content criteria; clarity and communication are measured from the writing)",
+    "ai": "the AI language model",
+    "rules": "rule-based estimates (keyword coverage, length, and structure)",
+}
+
+
 def method_summary(scores: list[AnswerScore]) -> dict:
-    ai = sum(1 for s in scores if s.method == "ai")
-    rules = len(scores) - ai
-    if ai and not rules:
-        label = "All answers were scored by the AI model against the rubric."
-    elif rules and not ai:
-        label = "Scores are rule-based estimates (keyword coverage, length, and structure) because the AI model was not available. Treat them as rough guidance."
+    counts = {key: sum(1 for s in scores if (s.method or "rules") == key) for key in METHOD_TEXT}
+    used = [key for key, n in counts.items() if n]
+    if len(used) == 1:
+        label = f"All answers were scored by {METHOD_TEXT[used[0]]}."
+        if used[0] == "rules":
+            label += " No trained model or AI model was available, so treat the scores as rough guidance."
+        if used[0] == "model":
+            label += " The model was trained on human-graded short answers and is guidance, not a final judgement."
+    elif used:
+        label = "; ".join(f"{counts[key]} answer(s) by {METHOD_TEXT[key]}" for key in used) + "."
     else:
-        label = f"{ai} answer(s) were scored by the AI model and {rules} by rule-based estimates because the AI model was unavailable for them."
-    return {"ai": ai, "rules": rules, "label": label}
+        label = "No answers were scored."
+    primary = max(counts, key=counts.get) if used else "rules"
+    return {**counts, "primary": primary, "label": label}
 
 
 def build_assessment(interview: Interview, scores: list[AnswerScore]) -> tuple[Assessment, list[AssessmentDetail]]:

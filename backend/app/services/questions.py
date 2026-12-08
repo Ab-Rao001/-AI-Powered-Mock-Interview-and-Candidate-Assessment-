@@ -13,8 +13,9 @@ import re
 from app.data.question_bank import BANK
 from app.models import Interview, JobRole, Question, ResearchSource, Resume, Syllabus
 from app.services.documents import loads
+from app.ml import models as ml
 from app.services.llm import complete_json
-from app.services.retrieval import chunk_text, rank_chunks, select_context, tokens
+from app.services.retrieval import chunk_text, hybrid_rank, select_context, tokens
 
 GOVERNMENT_CATEGORIES = {"Government", "Pakistan Affairs", "General Knowledge", "Current Affairs", "Situational judgment", "Role knowledge"}
 DIFFICULTY_FROM_LABEL = {"easy": "Beginner", "medium": "Intermediate", "hard": "Advanced",
@@ -44,11 +45,16 @@ def _from_bank(role: JobRole, interview: Interview, limit: int) -> list[dict]:
     """Bank questions for the role, preferring the requested category and the closest difficulty."""
     wanted = DIFFICULTY_RANK.get(interview.difficulty, 2)
     for_role = [item for item in BANK if "*" in item["roles"] or role.role_name in item["roles"]]
+    # Semantic relevance to the role and chosen topics (embedding model); 0 when unavailable.
+    query = " ".join([role.role_name, role.description or "", role.requirements or "", " ".join(loads(interview.selected_topics, []))])
+    sims = ml.similarity([query], [f"{item.get('topic', '')}: {item['question']}" for item in for_role])
+    relevance = {id(item): float(sims[0][i]) if sims is not None else 0.0 for i, item in enumerate(for_role)}
     ranked = sorted(
         for_role,
         key=lambda item: (
             not _category_ok(item["category"], interview.interview_type),
             abs(DIFFICULTY_RANK.get(item["difficulty"], 2) - wanted),
+            -round(relevance[id(item)], 2),
             "*" in item["roles"],
         ),
     )
@@ -65,7 +71,7 @@ def _syllabus_excerpts(syllabus: Syllabus | None, topics: list[str], limit: int)
     chunks = chunk_text(syllabus.extracted_text, max_chars=700)
     excerpts = []
     for topic in selected[: max(limit, 1) * 2]:
-        best = rank_chunks(topic, chunks, k=1)
+        best = hybrid_rank(topic, chunks, k=1)
         if best:
             excerpts.append({"topic": topic[:150], "text": best[0]})
         if len(excerpts) >= limit:
@@ -89,6 +95,9 @@ def _from_syllabus(syllabus: Syllabus | None, excerpts: list[dict], difficulty: 
             "method": "template",
         })
     return out
+
+
+SEMANTIC_DUPLICATE = 0.88  # cosine similarity above which two questions ask the same thing
 
 
 def _jaccard(a: str, b: str) -> float:
@@ -175,9 +184,17 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
         items += _from_bank(role, interview, count)
 
     unique: list[dict] = []
-    for item in items:
-        if any(_jaccard(item["question"], kept["question"]) > 0.7 or item["question"].strip().lower() == kept["question"].strip().lower() for kept in unique):
+    sims = ml.similarity([i["question"] for i in items], [i["question"] for i in items]) if items else None
+    kept_index: list[int] = []
+    for index, item in enumerate(items):
+        if any(
+            _jaccard(item["question"], items[k]["question"]) > 0.7
+            or item["question"].strip().lower() == items[k]["question"].strip().lower()
+            or (sims is not None and sims[index][k] > SEMANTIC_DUPLICATE)
+            for k in kept_index
+        ):
             continue
+        kept_index.append(index)
         unique.append(item)
         if len(unique) >= count:
             break
@@ -208,9 +225,36 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
 MAX_FOLLOW_UPS_PER_QUESTION = 1
 
 
+def _model_follow_up(question: Question, answer: str, category: str) -> str | None:
+    """The trained follow-up model decides; the wording names a key point the answer has not covered."""
+    missing = ml.missing_points(question.reference_points, answer)
+    if missing:
+        return f"Your answer did not cover this point: \"{missing[0]}\". Can you explain how it fits in?"[:400]
+    return _template_follow_up(answer.split(), category, answer) or (
+        "Can you go one level deeper on that, with a specific example or detail?"
+    )
+
+
 def follow_up(question: Question, answer: str, category: str) -> str | None:
-    """One context-aware follow-up when the answer is thin or vague; None when the answer is already specific."""
+    """One context-aware follow-up when the answer is thin or vague; None when the answer is already specific.
+
+    With key points available, the trained follow-up model makes the yes/no decision; the LLM
+    (if configured) only words the question. Otherwise the LLM or templates decide.
+    """
     words = answer.split()
+    if question.reference_points:
+        decision = ml.needs_follow_up(question.question_text, question.reference_points, answer)
+        if decision is not None:
+            if not decision:
+                return None
+            wording = complete_json(
+                "You are a mock interviewer. The candidate's answer was judged incomplete. Write ONE short follow-up question "
+                "that refers to something the candidate said and asks about a key point they did not cover. "
+                "Return JSON {\"follow_up\": string}.",
+                f"Question: {question.question_text}\nKey points: {question.reference_points}\nCandidate answer: {answer[:2000]}",
+            )
+            text = str((wording or {}).get("follow_up") or "").strip()
+            return text[:400] if len(text) > 8 else _model_follow_up(question, answer, category)
     if len(words) >= 90 and any(ch.isdigit() for ch in answer):
         return None
     payload = complete_json(
@@ -223,6 +267,10 @@ def follow_up(question: Question, answer: str, category: str) -> str | None:
     if payload is not None:
         text = str(payload.get("follow_up") or "").strip()
         return text[:400] if len(text) > 8 else None  # the model decided; respect a null
+    return _template_follow_up(words, category, answer)
+
+
+def _template_follow_up(words: list[str], category: str, answer: str) -> str | None:
     if len(words) < 35:
         # Knowledge questions need depth; behavioural ones need a personal example.
         if category in GOVERNMENT_CATEGORIES - {"Situational judgment"}:

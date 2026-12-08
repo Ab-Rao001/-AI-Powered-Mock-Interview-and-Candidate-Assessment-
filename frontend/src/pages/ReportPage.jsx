@@ -1,6 +1,13 @@
 import { fmtDate, scoreColor } from '../lib/api'
 import { PageTitle } from '../components/ui'
 
+const METHOD_NAMES = { model: 'Trained model', ai: 'AI rubric', rules: 'Rule-based estimate' }
+const methodLabel = m => {
+  const used = Object.keys(METHOD_NAMES).filter(k => m[k])
+  if (used.length > 1) return 'Mixed scoring'
+  return METHOD_NAMES[used[0] || m.primary] || METHOD_NAMES.rules
+}
+
 export default function ReportPage({ report, onBack, onDownload }) {
   const content = report
   const method = content.scoring_method
@@ -11,7 +18,7 @@ export default function ReportPage({ report, onBack, onDownload }) {
         <div className="eyebrow">OVERALL PRACTICE SCORE{content.overall_band ? ` · ${content.overall_band.toUpperCase()}` : ''}</div>
         <div className={`report-score ${scoreColor(content.overall_score)}`}>{content.overall_score}<small>/100</small></div>
         <p>{content.feedback || 'Review the individual criteria below to see where to focus next.'}</p>
-        {method && <p className="method-note" role="note"><span className={`chip ${method.ai && !method.rules ? '' : 'muted-chip'}`}>{method.ai && !method.rules ? 'AI rubric scoring' : method.ai ? 'Mixed scoring' : 'Rule-based estimate'}</span> {method.label}</p>}
+        {method && <p className="method-note" role="note"><span className={`chip ${method.rules ? 'muted-chip' : ''}`}>{methodLabel(method)}</span> {method.label}</p>}
       </div>
       <div className="report-actions"><button className="button primary" onClick={onDownload}>Download PDF ↓</button><span>{fmtDate(content.completed_at)}</span>{content.answered != null && <span>{content.answered} answered{content.unanswered ? ` · ${content.unanswered} skipped` : ''}</span>}</div>
     </section>
@@ -33,7 +40,7 @@ export default function ReportPage({ report, onBack, onDownload }) {
       {(content.answers || []).map((a, i) => <details key={`${a.question}-${i}`}>
         <summary>{a.is_followup ? 'Follow-up: ' : ''}{a.question}<span>{a.average != null ? ` · ${a.average}%` : a.relevance != null ? ` · ${a.relevance}% relevance` : ''}</span></summary>
         <p><b>Your answer:</b> {a.answer}</p>
-        {a.scores && <div className="score-chips">{Object.entries(a.scores).map(([name, value]) => <span className="chip" key={name}>{name} {value}</span>)}<span className="chip muted-chip">{a.method === 'ai' ? 'AI rubric' : 'Rule-based estimate'}</span></div>}
+        {a.scores && <div className="score-chips">{Object.entries(a.scores).map(([name, value]) => <span className="chip" key={name}>{name} {value}</span>)}<span className="chip muted-chip">{METHOD_NAMES[a.method] || METHOD_NAMES.rules}</span></div>}
         {a.comments && <p><b>Feedback:</b> {a.comments}</p>}
         {a.rewrite && <p><b>A stronger answer could:</b> {a.rewrite}</p>}
         {a.low_confidence && <p className="muted">The voice transcript had low confidence, so this score may not reflect what you said.</p>}

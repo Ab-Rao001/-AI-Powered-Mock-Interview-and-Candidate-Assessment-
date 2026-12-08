@@ -230,21 +230,142 @@ BANK = [
         "question": "Discuss one structural challenge in Pakistan's education system and a practical reform you would prioritize.",
         "points": "access vs quality; learning outcomes; teacher training; governance; measurable target",
     },
+    # Pakistan Affairs, general knowledge, current affairs, situational judgment
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "Pakistan Affairs",
+        "difficulty": "Beginner",
+        "topic": "Constitutional history",
+        "question": "What is the significance of the Objectives Resolution of 1949 in Pakistan's constitutional history?",
+        "points": "passed by the Constituent Assembly in 1949; principles for future constitutions; later made a substantive part of the Constitution",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "Pakistan Affairs",
+        "difficulty": "Intermediate",
+        "topic": "Federalism",
+        "question": "How did the 18th Amendment (2010) change the relationship between the federation and the provinces?",
+        "points": "abolished the concurrent legislative list; devolved subjects to provinces; strengthened the Council of Common Interests; provincial autonomy",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "Pakistan Affairs",
+        "difficulty": "Advanced",
+        "topic": "Fiscal federalism",
+        "question": "Explain the role of the National Finance Commission award and the main debates around it.",
+        "points": "Article 160; divisible pool shared between federation and provinces; distribution criteria such as population; federal fiscal space vs provincial share",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "General Knowledge",
+        "difficulty": "Beginner",
+        "topic": "Parliament",
+        "question": "Describe the composition of Pakistan's Parliament and the role of each house.",
+        "points": "Majlis-e-Shoora; National Assembly and Senate; Senate gives provinces equal representation; money bills originate in the National Assembly",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "General Knowledge",
+        "difficulty": "Intermediate",
+        "topic": "Institutions",
+        "question": "What is the Council of Common Interests and why is it important for inter-provincial harmony?",
+        "points": "constitutional body under Article 153; chaired by the Prime Minister; includes the provincial chief ministers; resolves disputes on shared subjects such as water and energy",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "Current Affairs",
+        "difficulty": "Intermediate",
+        "topic": "Economy",
+        "question": "Pick one recent economic development in Pakistan you have followed. What happened, why does it matter, and what would you recommend?",
+        "points": "name the development and source; cause and effect; impact on citizens; a realistic policy option; avoid unverified figures",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "Current Affairs",
+        "difficulty": "Advanced",
+        "topic": "Foreign policy",
+        "question": "How should Pakistan balance its relationships with major powers while protecting its economic interests? Use a recent example.",
+        "points": "national interest; economic diplomacy; regional connectivity; specific recent example with source; trade-offs",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "Situational judgment",
+        "difficulty": "Intermediate",
+        "topic": "Public service ethics",
+        "question": "A senior colleague asks you to speed up a file for a relative, bypassing the queue. How do you respond?",
+        "points": "merit and equal treatment; polite refusal; follow written procedure; document; escalate if pressured",
+    },
+    {
+        "roles": ["Civil Services (CSS/PMS)", "Government Officer", "Public Administration", "FPSC / PPSC General Recruitment"],
+        "category": "Situational judgment",
+        "difficulty": "Advanced",
+        "topic": "Crisis management",
+        "question": "As an assistant commissioner, flooding cuts off several villages overnight. What are your first 24 hours of actions?",
+        "points": "situation assessment; coordinate with PDMA/district administration; rescue and relief priorities; communication with public; record keeping",
+    },
+    # Database, programming, and CS fundamentals
+    {
+        "roles": ["Database Administrator", "Backend Developer", "Computer Science Graduate (General)"],
+        "category": "Technical",
+        "difficulty": "Beginner",
+        "topic": "Normalization",
+        "question": "What is database normalization, and what problems does it prevent?",
+        "points": "reduce redundancy; update/insert/delete anomalies; 1NF 2NF 3NF; trade-off with joins",
+    },
+    {
+        "roles": ["Database Administrator", "Backend Developer"],
+        "category": "Technical",
+        "difficulty": "Intermediate",
+        "topic": "Transactions",
+        "question": "Explain the ACID properties and give an example of what goes wrong without isolation.",
+        "points": "atomicity consistency isolation durability; dirty read; lost update; isolation levels",
+    },
+    {
+        "roles": ["Database Administrator"],
+        "category": "Technical",
+        "difficulty": "Advanced",
+        "topic": "Backup and recovery",
+        "question": "Design a backup and recovery strategy for a production PostgreSQL database. How would you test it?",
+        "points": "full and incremental backups; point-in-time recovery with WAL; offsite copies; recovery time and point objectives; restore drills",
+    },
+    {
+        "roles": ["Programmer", "Computer Science Graduate (General)", "Software Engineer"],
+        "category": "Technical",
+        "difficulty": "Beginner",
+        "topic": "OOP",
+        "question": "Explain encapsulation, inheritance, and polymorphism with a small example of each.",
+        "points": "hide internal state; reuse via subclassing; same interface different behaviour; prefer composition where suitable",
+    },
+    {
+        "roles": ["Programmer", "Computer Science Graduate (General)"],
+        "category": "Technical",
+        "difficulty": "Intermediate",
+        "topic": "Data structures",
+        "question": "When would you choose a hash table over a balanced binary search tree, and vice versa?",
+        "points": "average O(1) lookup vs O(log n); ordering and range queries; worst case; memory",
+    },
+    {
+        "roles": ["Computer Science Graduate (General)"],
+        "category": "Technical",
+        "difficulty": "Intermediate",
+        "topic": "Operating systems",
+        "question": "What is the difference between a process and a thread, and what problems can arise when threads share memory?",
+        "points": "separate address space vs shared; context switch cost; race conditions; locks; deadlock",
+    },
+    {
+        "roles": ["Computer Science Graduate (General)", "Web Developer"],
+        "category": "Technical",
+        "difficulty": "Intermediate",
+        "topic": "Networking",
+        "question": "Walk through what happens from typing a URL into a browser until the page appears.",
+        "points": "DNS lookup; TCP and TLS handshake; HTTP request and response; rendering; caching",
+    },
+    {
+        "roles": ["Web Developer"],
+        "category": "Technical",
+        "difficulty": "Beginner",
+        "topic": "HTTP",
+        "question": "Explain the difference between GET and POST, and what status codes 200, 301, 404, and 500 mean.",
+        "points": "safe/idempotent vs creating data; success; permanent redirect; not found; server error",
+    },
 ]
-
-DIFFICULTY_RANK = {"Beginner": 1, "Intermediate": 2, "Advanced": 3}
-
-
-def matches(item: dict, role_name: str, category: str, difficulty: str) -> bool:
-    roles = item["roles"]
-    if "*" not in roles and role_name not in roles:
-        return False
-    if category == "Mixed":
-        ok_cat = True
-    elif category == "Technical" and item["category"] in {"Technical", "Role knowledge"}:
-        ok_cat = True
-    else:
-        ok_cat = item["category"] == category
-    if not ok_cat:
-        return False
-    return DIFFICULTY_RANK.get(item["difficulty"], 2) <= DIFFICULTY_RANK.get(difficulty, 2) + 0

@@ -7,7 +7,8 @@ from app.config import STORAGE_DIR
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import Interview, Syllabus, User
-from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, topics_from_text, validate_upload_content
+from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, validate_upload_content
+from app.services.topics import extract_subjects
 
 router = APIRouter(prefix="/api/syllabi", tags=["syllabi"])
 
@@ -20,6 +21,8 @@ def _out(row: Syllabus) -> dict:
         "status": row.status,
         "error_message": row.error_message,
         "topics": loads(row.topics_json, []),
+        "subjects": loads(row.subjects_json, []),
+        "topic_method": row.topic_method,
         "preview": (row.extracted_text or "")[:800],
         "uploaded_at": row.uploaded_at.isoformat(),
     }
@@ -34,7 +37,7 @@ def list_syllabi(user: User = Depends(get_current_user), db: Session = Depends(g
 @router.post("")
 async def upload_syllabus(
     file: UploadFile = File(...),
-    title: str = Form(""),
+    title: str = Form("", max_length=255),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -54,17 +57,20 @@ async def upload_syllabus(
     if len(text) < 40:
         path.unlink(missing_ok=True)
         raise HTTPException(400, "No extractable content. Upload a text-based document.")
-    topics = topics_from_text(text)
+    clean_title = (title or file.filename).strip()[:255]
+    subjects, topics, topic_method = extract_subjects(text, clean_title)
     if not topics:
         path.unlink(missing_ok=True)
         raise HTTPException(400, "Topics could not be identified. Add headings to the document.")
     row = Syllabus(
         user_id=user.id,
-        title=(title or file.filename).strip()[:255],
+        title=clean_title,
         file_name=file.filename,
         file_path=str(path),
         extracted_text=text,
         topics_json=dumps(topics),
+        subjects_json=dumps(subjects),
+        topic_method=topic_method,
         status="processed",
     )
     db.add(row)

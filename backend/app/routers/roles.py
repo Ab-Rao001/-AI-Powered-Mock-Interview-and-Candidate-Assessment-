@@ -15,6 +15,7 @@ def _source(row: ResearchSource) -> dict:
         "source_url": row.source_url,
         "relevant_content": row.relevant_content,
         "publication_date": row.publication_date,
+        "source_type": row.source_type,
         "retrieved_at": row.retrieved_at.isoformat() if row.retrieved_at else None,
     }
 
@@ -40,7 +41,7 @@ def research(role_id: str, user: User = Depends(get_current_user), db: Session =
     role = db.get(JobRole, role_id)
     if not role:
         raise HTTPException(404, "Role not found")
-    from app.services.research import collect_sources
+    from app.services.research import collect_sources, research_status
 
     db.query(ResearchSource).filter(ResearchSource.job_role_id == role.id, ResearchSource.user_id == user.id).delete()
     rows = collect_sources(role, user.id)
@@ -56,7 +57,7 @@ def research(role_id: str, user: User = Depends(get_current_user), db: Session =
         .order_by(ResearchSource.retrieved_at.desc())
         .all()
     )
-    return {"role": role.role_name, "sources": [_source(s) for s in saved]}
+    return {"role": role.role_name, "sources": [_source(s) for s in saved], "status": research_status(saved)}
 
 
 @router.get("/{role_id}/research")
@@ -70,4 +71,6 @@ def get_research(role_id: str, user: User = Depends(get_current_user), db: Sessi
         .order_by(ResearchSource.retrieved_at.desc())
         .all()
     )
-    return {"role": role.role_name, "sources": [_source(s) for s in saved]}
+    from app.services.research import research_status
+
+    return {"role": role.role_name, "sources": [_source(s) for s in saved], "status": research_status(saved) if saved else None}

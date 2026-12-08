@@ -203,6 +203,10 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
         "Role knowledge",
         "Case study",
         "Government",
+        "Pakistan Affairs",
+        "General Knowledge",
+        "Current Affairs",
+        "Situational judgment",
     }:
         raise HTTPException(400, "Unknown interview type")
     if body.difficulty not in {"Beginner", "Intermediate", "Advanced"}:
@@ -249,9 +253,13 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
         .filter(ResearchSource.job_role_id == role.id, ResearchSource.user_id == user.id)
         .all()
     )
-    if not sources and body.question_source in {"role", "mixed"}:
+    stale_before = datetime.now(timezone.utc) - timedelta(days=1)
+    is_stale = any((s.retrieved_at if s.retrieved_at.tzinfo else s.retrieved_at.replace(tzinfo=timezone.utc)) < stale_before for s in sources)
+    if body.question_source in {"role", "mixed"} and (not sources or is_stale):
         from app.services.research import collect_sources
 
+        for old in sources:
+            db.delete(old)
         sources = collect_sources(role, user.id)
         for source in sources:
             db.add(source)

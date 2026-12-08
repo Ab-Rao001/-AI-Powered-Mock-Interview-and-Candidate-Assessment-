@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.config import STORAGE_DIR
@@ -32,6 +33,7 @@ def _resume_out(row: Resume, db: Session) -> dict:
             "missing_skills": loads(latest.missing_skills, []),
             "suggestions": loads(latest.suggestions, []),
             "profile_findings": loads(latest.profile_findings, []),
+            "method": latest.method,
             "created_at": latest.created_at.isoformat(),
         }
     sections = loads(row.sections_json, {})
@@ -121,12 +123,25 @@ def analyze_resume(resume_id: str, job_role_id: str = Form(...), user: User = De
         missing_skills=dumps(result["missing_skills"]),
         suggestions=dumps(result["suggestions"]),
         profile_findings=dumps(result["profile_findings"]),
+        method=result["method"],
     )
     user.target_role_id = role.id
     db.add(saved)
     db.commit()
     db.refresh(row)
     return _resume_out(row, db)
+
+
+@router.get("/{resume_id}/file")
+def download_resume(resume_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.get(Resume, resume_id)
+    if not row or row.user_id != user.id:
+        raise HTTPException(404, "Resume not found")
+    path = Path(row.file_path)
+    if not path.is_file():
+        raise HTTPException(404, "The original file is no longer stored")
+    media = "application/pdf" if path.suffix.lower() == ".pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return FileResponse(path, media_type=media, filename=row.file_name)
 
 
 @router.delete("/{resume_id}")

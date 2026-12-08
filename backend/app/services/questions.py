@@ -1,7 +1,25 @@
+"""Interview question generation.
+
+With an LLM: the model receives labelled, retrieved context. Research sources are
+labelled [S1]..[Sn], study-material excerpts [M1]..[Mn], plus the CV sections most
+relevant to the role. It must cite those labels. Citations are resolved server-side:
+the model never supplies a URL or title itself, so sources cannot be fabricated.
+
+Without an LLM (or if its output fails validation): study-material questions are built
+from the retrieved excerpt for each topic, and the rest come from the local question bank.
+"""
+import re
+
 from app.data.question_bank import BANK
 from app.models import Interview, JobRole, Question, ResearchSource, Resume, Syllabus
 from app.services.documents import loads
 from app.services.llm import complete_json
+from app.services.retrieval import chunk_text, rank_chunks, select_context, tokens
+
+GOVERNMENT_CATEGORIES = {"Government", "Pakistan Affairs", "General Knowledge", "Current Affairs", "Situational judgment", "Role knowledge"}
+DIFFICULTY_FROM_LABEL = {"easy": "Beginner", "medium": "Intermediate", "hard": "Advanced",
+                         "beginner": "Beginner", "intermediate": "Intermediate", "advanced": "Advanced"}
+DIFFICULTY_RANK = {"Beginner": 1, "Intermediate": 2, "Advanced": 3}
 
 
 def question_count(duration: int) -> int:
@@ -12,169 +30,202 @@ def question_count(duration: int) -> int:
     return 7
 
 
+def _category_ok(item_category: str, interview_type: str) -> bool:
+    if interview_type == "Mixed":
+        return True
+    if interview_type == "Technical":
+        return item_category in {"Technical", "Role knowledge"}
+    if interview_type == "Government":
+        return item_category in GOVERNMENT_CATEGORIES
+    return item_category == interview_type
+
+
 def _from_bank(role: JobRole, interview: Interview, limit: int) -> list[dict]:
-    picked = []
-    for item in BANK:
-        roles = item["roles"]
-        if "*" not in roles and role.role_name not in roles:
-            continue
-        cat = interview.interview_type
-        if cat == "Mixed":
-            ok = True
-        elif cat == "Technical" and item["category"] in {"Technical", "Role knowledge"}:
-            ok = True
-        else:
-            ok = item["category"] == cat
-        if not ok:
-            continue
-        picked.append(item)
-        if len(picked) >= limit:
-            break
-    if len(picked) < limit:
-        for item in BANK:
-            if item in picked:
-                continue
-            if "*" in item["roles"] or role.role_name in item["roles"]:
-                if interview.interview_type != "Coding challenge" or item.get("coding") or item["category"] in {"Technical", "HR / General", "Behavioral"}:
-                    picked.append(item)
-            if len(picked) >= limit:
-                break
-    return picked[:limit]
+    """Bank questions for the role, preferring the requested category and the closest difficulty."""
+    wanted = DIFFICULTY_RANK.get(interview.difficulty, 2)
+    for_role = [item for item in BANK if "*" in item["roles"] or role.role_name in item["roles"]]
+    ranked = sorted(
+        for_role,
+        key=lambda item: (
+            not _category_ok(item["category"], interview.interview_type),
+            abs(DIFFICULTY_RANK.get(item["difficulty"], 2) - wanted),
+            "*" in item["roles"],
+        ),
+    )
+    if interview.interview_type == "Coding challenge":
+        ranked = [i for i in ranked if i.get("coding") or i["category"] in {"Coding challenge", "Technical", "HR / General", "Behavioral"}]
+    return [{**item, "method": "bank"} for item in ranked[:limit]]
 
 
-def _from_syllabus(syllabus: Syllabus | None, topics: list[str], difficulty: str, limit: int) -> list[dict]:
+def _syllabus_excerpts(syllabus: Syllabus | None, topics: list[str], limit: int) -> list[dict]:
+    """For each topic, the most relevant chunk of the uploaded material: retrieval, not the whole document."""
     if not syllabus or not syllabus.extracted_text:
         return []
-    selected = topics or loads(syllabus.topics_json, [])[:6]
-    if not selected:
-        return []
-    text = syllabus.extracted_text
-    out = []
-    for topic in selected:
-        if topic.lower() not in text.lower() and len(topic) > 40:
-            continue
-        snippet = ""
-        for para in text.splitlines():
-            if topic.lower() in para.lower() and len(para) > 40:
-                snippet = para.strip()[:240]
-                break
-        out.append(
-            {
-                "question": f"Using your study material on {topic}, explain the main idea and give one example a panel could ask you to expand.",
-                "topic": topic[:150],
-                "category": "Syllabus",
-                "difficulty": difficulty,
-                "points": snippet or f"Cover the definition, one example, and why {topic} matters.",
-                "source_title": syllabus.title,
-                "source_url": "",
-            }
-        )
-        if len(out) >= limit:
+    selected = topics or loads(syllabus.topics_json, [])[:limit]
+    chunks = chunk_text(syllabus.extracted_text, max_chars=700)
+    excerpts = []
+    for topic in selected[: max(limit, 1) * 2]:
+        best = rank_chunks(topic, chunks, k=1)
+        if best:
+            excerpts.append({"topic": topic[:150], "text": best[0]})
+        if len(excerpts) >= limit:
             break
+    return excerpts
+
+
+def _from_syllabus(syllabus: Syllabus | None, excerpts: list[dict], difficulty: str, limit: int) -> list[dict]:
+    out = []
+    for excerpt in excerpts[:limit]:
+        snippet = re.sub(r"\s+", " ", excerpt["text"]).strip()
+        snippet = snippet[:220].rsplit(" ", 1)[0] + "…" if len(snippet) > 220 else snippet
+        out.append({
+            "question": f"Your study material on {excerpt['topic']} says: \"{snippet}\" Explain this in your own words, and give an example a panel might ask you to expand on.",
+            "topic": excerpt["topic"],
+            "category": "Syllabus",
+            "difficulty": difficulty,
+            "points": snippet,
+            "source_title": syllabus.title if syllabus else "",
+            "source_url": "",
+            "method": "template",
+        })
     return out
 
 
-def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllabus: Syllabus | None, sources: list[ResearchSource], count: int) -> list[dict] | None:
-    research = "\n".join(f"- {s.source_title}: {s.relevant_content[:400]} ({s.source_url})" for s in sources[:4])
-    cv = (resume.extracted_text or "")[:1500] if resume else ""
-    study = (syllabus.extracted_text or "")[:1500] if syllabus else ""
+def _jaccard(a: str, b: str) -> float:
+    ta, tb = set(tokens(a)), set(tokens(b))
+    return len(ta & tb) / len(ta | tb) if ta and tb else 0.0
+
+
+def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllabus: Syllabus | None,
+              sources: list[ResearchSource], excerpts: list[dict], count: int) -> list[dict] | None:
+    source_map = {f"S{i + 1}": s for i, s in enumerate(sources[:6])}
+    excerpt_map = {f"M{i + 1}": e for i, e in enumerate(excerpts)}
+    research = "\n".join(
+        f"[{key}] {s.source_title} ({'retrieved live' if s.source_type == 'live' else 'curated background'}"
+        f"{', published ' + s.publication_date if s.publication_date else ''}): {s.relevant_content[:500]}"
+        for key, s in source_map.items()
+    ) or "(none)"
+    material = "\n".join(f"[{key}] Topic: {e['topic']}\n{e['text'][:700]}" for key, e in excerpt_map.items()) or "(none)"
+    cv = select_context(resume.extracted_text or "", f"{role.role_name} {role.requirements}", budget=1800) if resume else ""
+    syllabus_only = interview.question_source == "syllabus"
+    rules = (
+        "Every question must be answerable from, and cite, at least one [M#] excerpt." if syllabus_only
+        else "Ground questions in the provided context where possible and cite the labels you used; a question may cite nothing only if it tests general role knowledge."
+    )
     payload = complete_json(
-        "You write English interview questions for a practice product in Pakistan. "
-        "Return JSON {\"questions\":[{\"question\",\"topic\",\"points\",\"source_title\",\"source_url\"}]}. "
-        "Questions must be relevant, not repeated, and not hiring decisions. Include source fields only when the research text supports them.",
-        f"Role: {role.role_name}\nCategory: {interview.interview_type}\nDifficulty: {interview.difficulty}\n"
-        f"Count: {count}\nResearch:\n{research}\nCV excerpt:\n{cv}\nSyllabus excerpt:\n{study}",
+        "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
+        "Use only the provided context for any facts; never state a current event, figure, or date that is not in the context. "
+        "Curated background is not current news. Questions must be distinct, relevant to the role, and one question each (no multi-part lists). "
+        f"{rules} "
+        "Return JSON {\"questions\": [{\"question\": string, \"topic\": string, \"difficulty\": \"Easy\"|\"Medium\"|\"Hard\", "
+        "\"key_points\": string (what a strong answer covers), \"cites\": [labels such as \"S1\" or \"M2\"]}]}.",
+        f"Role: {role.role_name} ({role.category})\nRole requirements: {role.requirements}\n"
+        f"Interview category: {interview.interview_type}\nTarget difficulty: {interview.difficulty} (mostly at this level)\n"
+        f"Number of questions: {count}\n\nResearch sources:\n{research}\n\nStudy material excerpts:\n{material}\n\n"
+        f"Relevant CV sections (ask about the candidate's real experience only):\n{cv or '(none)'}",
     )
     if not payload or not isinstance(payload.get("questions"), list):
         return None
-    cleaned = []
+    cleaned: list[dict] = []
     for item in payload["questions"]:
-        q = (item.get("question") or "").strip()
-        if len(q) < 12:
+        if not isinstance(item, dict):
             continue
-        cleaned.append(
-            {
-                "question": q,
-                "topic": (item.get("topic") or interview.interview_type)[:150],
-                "category": interview.interview_type,
-                "difficulty": interview.difficulty,
-                "points": item.get("points") or "",
-                "source_title": item.get("source_title") or "",
-                "source_url": item.get("source_url") or "",
-            }
-        )
-    return cleaned[:count] or None
+        text = re.sub(r"\s+", " ", str(item.get("question") or "")).strip()
+        if not 15 <= len(text) <= 500 or any(_jaccard(text, q["question"]) > 0.7 for q in cleaned):
+            continue
+        cites = [c for c in (item.get("cites") or []) if isinstance(c, str)]
+        cited_sources = [source_map[c] for c in cites if c in source_map]
+        cited_excerpts = [excerpt_map[c] for c in cites if c in excerpt_map]
+        if syllabus_only and not cited_excerpts:
+            continue  # unsupported by the candidate's material
+        if cited_sources:
+            source_title, source_url = cited_sources[0].source_title, cited_sources[0].source_url
+        elif cited_excerpts and syllabus:
+            source_title, source_url = syllabus.title, ""
+        else:
+            source_title, source_url = "", ""
+        cleaned.append({
+            "question": text,
+            "topic": str(item.get("topic") or (cited_excerpts[0]["topic"] if cited_excerpts else interview.interview_type))[:150],
+            "category": "Syllabus" if cited_excerpts and not cited_sources else interview.interview_type,
+            "difficulty": DIFFICULTY_FROM_LABEL.get(str(item.get("difficulty") or "").lower(), interview.difficulty),
+            "points": str(item.get("key_points") or "")[:1000],
+            "source_title": source_title[:255],
+            "source_url": source_url,
+            "method": "ai",
+        })
+        if len(cleaned) >= count:
+            break
+    return cleaned or None
 
 
 def build_questions(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None, sources: list[ResearchSource]) -> list[Question]:
     count = question_count(interview.duration_minutes)
-    topics = loads(interview.selected_topics, [])
-    items: list[dict] = []
     source = interview.question_source
-    if source in {"syllabus", "mixed"}:
-        items.extend(_from_syllabus(syllabus, topics, interview.difficulty, 3 if source == "mixed" else count))
-    if source in {"role", "mixed", "bank"} or len(items) < count:
-        llm_items = _from_llm(role, interview, resume, syllabus, sources, count) if source in {"role", "mixed"} else None
-        if llm_items:
-            items.extend(llm_items)
-        else:
-            items.extend(_from_bank(role, interview, count))
-    # de-duplicate
-    seen = set()
-    unique = []
+    use_material = source in {"syllabus", "mixed"}
+    excerpts = _syllabus_excerpts(syllabus, loads(interview.selected_topics, []), count if source == "syllabus" else 3) if use_material else []
+    items: list[dict] = []
+    if source != "bank":
+        items = _from_llm(role, interview, resume, syllabus, sources if source != "syllabus" else [], excerpts, count) or []
+    if len(items) < count and excerpts:
+        covered = {item["topic"].lower() for item in items}
+        uncovered = [e for e in excerpts if e["topic"].lower() not in covered]
+        items += _from_syllabus(syllabus, uncovered, interview.difficulty, count if source == "syllabus" else 3)
+    if len(items) < count and source != "syllabus":
+        items += _from_bank(role, interview, count)
+
+    unique: list[dict] = []
     for item in items:
-        key = item["question"].strip().lower()
-        if key in seen:
+        if any(_jaccard(item["question"], kept["question"]) > 0.7 or item["question"].strip().lower() == kept["question"].strip().lower() for kept in unique):
             continue
-        seen.add(key)
         unique.append(item)
         if len(unique) >= count:
             break
-    if len(unique) < 3:
-        for item in _from_bank(role, interview, count):
-            key = item["question"].strip().lower()
-            if key not in seen:
+    if len(unique) < 3:  # never start an interview with fewer than three questions
+        for item in _from_bank(role, interview, count + 3):
+            if all(item["question"] != kept["question"] for kept in unique):
                 unique.append(item)
-                seen.add(key)
-            if len(unique) >= max(3, min(count, 4)):
+            if len(unique) >= 3:
                 break
-    questions = []
-    for index, item in enumerate(unique):
-        questions.append(
-            Question(
-                interview_id=interview.id,
-                question_text=item["question"],
-                category=item.get("category") or interview.interview_type,
-                difficulty=item.get("difficulty") or interview.difficulty,
-                topic=item.get("topic") or "",
-                reference_points=item.get("points") or "",
-                source_title=item.get("source_title") or "",
-                source_url=item.get("source_url") or "",
-                is_coding=bool(item.get("coding")),
-                code_example=item.get("example") or "",
-                order_index=index,
-            )
+    return [
+        Question(
+            interview_id=interview.id,
+            question_text=item["question"],
+            category=item.get("category") or interview.interview_type,
+            difficulty=item.get("difficulty") or interview.difficulty,
+            topic=item.get("topic") or "",
+            reference_points=item.get("points") or "",
+            source_title=item.get("source_title") or "",
+            source_url=item.get("source_url") or "",
+            is_coding=bool(item.get("coding")),
+            code_example=item.get("example") or "",
+            order_index=index,
         )
-    return questions
+        for index, item in enumerate(unique)
+    ]
+
+
+MAX_FOLLOW_UPS_PER_QUESTION = 1
 
 
 def follow_up(question: Question, answer: str, category: str) -> str | None:
+    """One context-aware follow-up when the answer is thin or vague; None when the answer is already specific."""
     words = answer.split()
     if len(words) >= 90 and any(ch.isdigit() for ch in answer):
         return None
     payload = complete_json(
-        "Decide if a mock interviewer should ask one short follow-up. "
-        "Return JSON {\"follow_up\": string or null}. Ask only if the answer is thin, vague, or missing an example. "
-        "Do not ask if the answer is already specific.",
-        f"Category: {category}\nQuestion: {question.question_text}\nAnswer: {answer[:2000]}\nKey points: {question.reference_points}",
+        "You are a mock interviewer deciding whether one short follow-up question is useful. "
+        "Ask only if the answer is thin, vague, misses a key point, or lacks an example, and make the follow-up refer to "
+        "something the candidate actually said. Do not ask if the answer is already specific. "
+        "Return JSON {\"follow_up\": string or null}.",
+        f"Category: {category}\nQuestion: {question.question_text}\nKey points: {question.reference_points}\nCandidate answer: {answer[:2000]}",
     )
-    if payload and payload.get("follow_up"):
-        text = str(payload["follow_up"]).strip()
-        if len(text) > 8:
-            return text
+    if payload is not None:
+        text = str(payload.get("follow_up") or "").strip()
+        return text[:400] if len(text) > 8 else None  # the model decided; respect a null
     if len(words) < 35:
         return "Can you walk through a concrete example, including what you did and what the result was?"
-    if category == "Government" and not any(w in answer.lower() for w in ("pakistan", "constitution", "province", "federal")):
+    if category in GOVERNMENT_CATEGORIES and not any(w in answer.lower() for w in ("pakistan", "constitution", "province", "federal")):
         return "How does this point apply in the Pakistani context, with one specific institution or example?"
     if category in {"Technical", "Coding challenge", "System design"} and not any(ch.isdigit() for ch in answer) and len(words) < 80:
         return "What trade-off or measurable result would you mention if the panel asked you to be more specific?"

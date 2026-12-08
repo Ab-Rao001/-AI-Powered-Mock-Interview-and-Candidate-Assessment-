@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -69,7 +68,6 @@ def test_resume_interview_report(tmp_path, monkeypatch):
     assert oversized.status_code == 413
     roles = client.get("/api/roles", headers=headers).json()
     role = next(r for r in roles if r["role_name"] == "Frontend Developer")
-    cv = tmp_path / "cv.txt"
     # resumes accept pdf/docx only; build a tiny docx
     from docx import Document
 

@@ -24,6 +24,19 @@ The screenshot is treated as a checklist reference. Controls below describe this
 | Verify webhook signatures | Not applicable yet: the application has no webhook endpoints. Any future webhook must verify provider signatures and replay timestamps before processing. |
 | Claude security review | No Claude integration/tool is available in this workspace. A repository security pass and automated dependency checks are used instead; this is not represented as a Claude review. |
 
+## Changes in the feature/complete-phases work
+
+| Area | Control |
+| --- | --- |
+| Session revocation | Tokens carry `token_version`; password change or reset increments it, so stolen or other-device tokens stop working. |
+| Account enumeration | Registration returns the same response for new and existing emails (the existing owner is emailed instead); login verifies against a dummy hash when the email is unknown. |
+| LLM credentials | The Gemini key is sent in the `x-goog-api-key` header, not the URL. LLM and search failures are logged by status/type only, never with CV or answer text. |
+| AI output trust | LLM output is validated before use: CV evidence must appear in the CV, topics must appear in the material, citations must reference provided context (URLs come from the database, not the model), and scores must be finite 0-100 for all six criteria. |
+| External search | Optional Tavily search is limited to an allowlist of official domains and re-checked server-side. External links open with `rel="noreferrer noopener"`. |
+| Document access | Original CV download is owner-checked; stored paths are never returned to the client. |
+| Input validation | Profile text lengths, experience level, target role, interview category, coding language, question source, topics, and future schedule times are validated server-side. |
+| CSP | Google Fonts hosts are allowed explicitly for styles and fonts; nothing else was widened. |
+
 ## Production release checklist
 
 - Set `APP_ENV=production`, a random `SECRET_KEY` of at least 32 characters, PostgreSQL, and working SMTP credentials.

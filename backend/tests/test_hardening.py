@@ -131,3 +131,10 @@ def test_migrations_match_models():
         database.engine.dispose()
         database.engine = original
     assert diff == [], diff
+
+
+def test_timestamps_are_serialised_with_utc_offset():
+    """SQLite drops tzinfo; without an offset, browsers show times shifted by the local UTC offset."""
+    headers = register("clock@example.com")
+    created_at = client.get("/api/auth/me", headers=headers).json()["created_at"]
+    assert created_at.endswith("+00:00"), created_at

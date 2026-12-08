@@ -4,8 +4,8 @@ AI-powered mock interview and candidate assessment platform for technical and Pa
 
 ## Project layout
 
-- `frontend/` — responsive React + Vite candidate application
-- `backend/app/` — FastAPI routes, SQLAlchemy models and services
+- `frontend/` — responsive React + Vite candidate application (`src/pages`, `src/components`, `src/lib/api.js`; URL routing with react-router)
+- `backend/app/` — FastAPI routes, SQLAlchemy models and services (`services/retrieval.py`, `cv_analysis.py`, `topics.py`, `research.py`, `questions.py`, `assessment.py`, `reports.py` hold the AI and business logic)
 - `backend/migrations/` — Alembic database revisions
 - `scripts/migrate.py` — safe migration bootstrap, including adoption of the previous local SQLite schema
 - `compose.yaml` — one-command local stack with PostgreSQL, API, and Nginx-served web app
@@ -61,12 +61,22 @@ Open the Vite URL (normally [http://localhost:5173](http://localhost:5173)). Its
 | `DATABASE_URL` | SQLAlchemy connection string; local SQLite by default, Compose PostgreSQL configured automatically. |
 | `EXPOSE_DEV_TOKENS` | Returns verification/reset links only for local development; must be `false` in production. |
 | `PUBLIC_APP_URL`, `CORS_ORIGINS` | Deployed web origin and allowed browser origins. |
-| `OPENAI_API_KEY`, `GEMINI_API_KEY` | Optional LLM integrations; local question/rubric fallback remains available. |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LLM_TIMEOUT_SECONDS` | Optional LLM integrations (Gemini is used first if both are set). Without a key the app uses its question bank and rule-based scoring, and reports say so. |
+| `TAVILY_API_KEY` | Optional live web search for role research, restricted to official/authoritative domains. Without it, research uses Wikipedia (technical roles) and curated references labelled as such. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification, password reset and notification delivery. Required for production startup. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose's local PostgreSQL credentials. |
 | `MAX_UPLOAD_BYTES` | Maximum upload size (default 10 MB). |
 
 `.env` is ignored by Git. Do not commit secrets or real candidate data.
+
+## How the AI features stay grounded
+
+- Long documents are chunked and only the most relevant chunks (BM25 ranking) are sent to the LLM.
+- CV findings must quote the CV verbatim; quotes not found in the CV are discarded. The match score is requirement coverage, so it is reproducible.
+- Study-material topics proposed by the LLM are kept only if they occur in the document.
+- Generated questions cite labelled context (`[S1]` research, `[M1]` study material); titles and URLs are filled in by the server from those labels, never by the model.
+- Answers are scored on a six-criterion rubric. Every score records whether the AI model or the rule-based fallback produced it, and reports state this.
+- Research sources are labelled **live** (retrieved now) or **curated** (static background). When no live source is available the UI says so.
 
 ## Migrations
 

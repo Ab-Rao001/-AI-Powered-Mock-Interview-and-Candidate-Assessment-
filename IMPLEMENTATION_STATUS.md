@@ -2,68 +2,48 @@
 
 ## Project understanding
 
-InterviewAI is a candidate focused web and mobile preparation system for technical and Pakistan specific government interviews. The candidate can manage a profile, upload a CV and study material, select a career role, retrieve role references, schedule or start a mock interview, submit typed or spoken answers, receive adaptive follow ups and get a scored report with PDF export and history. Consent and privacy controls apply to optional media and profile analysis. The supplied UI references use a warm off white canvas, teal accents, compact cards, responsive navigation and a candidate dashboard.
+InterviewAI is a candidate-focused preparation system for technical and Pakistan-specific government interviews. A candidate registers with a personal email, manages a profile, uploads a CV and study material, selects a role, reviews role references, takes an interactive mock interview with adaptive follow-ups, and receives a scored report with PDF export and progress tracking. Scores are practice guidance about submitted answers only.
 
-The project contains a Python / FastAPI API, SQLAlchemy data layer and React / Vite web client. The candidate website connects to the existing API and data model. It covers account access, candidate workspace, interview practice, study materials, CV analysis, history, reports, settings, notifications and help.
+Stack: FastAPI + SQLAlchemy + Alembic (SQLite locally, PostgreSQL in Compose), React 19 + Vite + react-router, optional Gemini/OpenAI LLM, optional Tavily search.
 
-## Roadmap and status
+## Status by module
 
-| Area | Status | Notes |
+Legend: **Done** = implemented and covered by tests; **Partial** = works with stated limits; **Not implemented**.
+
+| Module | Status | Notes |
 | --- | --- | --- |
-| Core configuration and setup | Implemented for local development | Root environment template, Windows setup, Docker Compose stack, API/web container builds, health checks, reverse proxy, and CI workflow are configured. Production host secrets and DNS remain deployment-specific. |
-| Database and backend architecture | Implemented with deployment limits | SQLAlchemy models, SQLite local setup, PostgreSQL Compose service, Alembic baseline and migration bootstrap are configured. Object storage and production backups are not configured. |
-| Authentication and authorization | Implemented | Registration, email verification, login, password reset, JWT, account lockout and owner-scoped API access are present. |
-| Candidate profile and consent | Implemented | Profile update, password change, export and account deletion APIs exist; web profile and consent settings are connected. |
-| CV management and role analysis | Implemented | PDF/DOCX extraction, versioning, deletion and role match analysis APIs exist; web upload, analyze and delete flows are connected. |
-| Syllabus and study material | Implemented | PDF/DOCX/TXT extraction, topic detection and deletion APIs exist; web upload and topic selection are connected. |
-| Role research and question generation | Partial with fallback | Technical roles can retrieve a Wikipedia summary; government roles use curated reference text. There is no general official-source search or verified current-affairs feed. Local question bank and optional LLM generation exist. |
-| Interview scheduling and reminders | Implemented | Schedule, list, start, cancel and reminder notification APIs exist; web can start now, schedule, reschedule, or cancel. |
-| Live interview session | Implemented for web | Typed answers, code answers, progress, TTS playback, optional browser speech recognition, backend follow ups and pause/resume are connected. Reopening a saved session starts at its first unanswered question. |
-| Speech and delivery analysis | Partial | Backend calculates transcript pace, fillers and clarity notes. Browser speech recognition is optional. Pitch, volume and robust audio quality analysis are not implemented. |
-| Facial expression and gesture analysis | Pending | No face, pose or gesture recognition service exists. The UI does not claim to analyze emotions or personality; camera analysis is identified as unavailable. |
-| Assessment and feedback | Implemented | Rule-based scoring and report generation exist, with optional LLM services and fallback behavior. |
-| Reports, history and dashboard | Implemented | APIs provide owner scoped summaries, history, progress and PDF reports; web screens consume these endpoints. |
-| Responsive UI and error handling | Implemented for core flows | Candidate pages, loading and empty states, form errors, mobile navigation, responsive layouts, device-following light/dark theme, notifications, Help/FAQ, and support message submission are implemented. Voice setup includes an opt-in microphone access check. Formal accessibility and browser compatibility review remain. |
-| Validation and verification | Implemented for the current workflow | Tests use a disposable database and storage folder, with checks for upload limits, owner isolation, login lockout, LLM score validation, and production HTTPS configuration. Docker Compose still needs Docker Desktop to run. |
-| Application security checklist | Implemented for current candidate app | Owner-scoped data access, server-side validation, Turnstile enforcement in production, Nginx rate limits, private internal storage, production host/CORS checks, response headers, and upload signature checks are configured. See `SECURITY.md` for non-applicable admin/webhook entries and release requirements. |
+| A. Authentication and profile | Done | Registration (personal email), verification, login with lockout, reset, JWT with revocation on password change/reset (`token_version`), no account enumeration, uniform login timing, validated profile fields. Logout is client-side; tokens expire after 24 h. |
+| B. Dashboard | Done | Stats, score trend, criterion focus areas, weakest topics, progress by role, upcoming and recent sessions. |
+| C. CV upload and analysis | Done | PDF/DOCX with signature and size checks, versioning, owner download, delete (past interviews keep their reports). Analysis: requirement-coverage score; AI findings must quote the CV verbatim or are discarded; rule-based fallback labelled as such. |
+| D. Study material | Done | PDF/DOCX/TXT, subjects and topics (AI grouping validated against the text, heading fallback), BM25 retrieval of relevant chunks for question generation. Scanned (image-only) PDFs are rejected: no OCR. |
+| E. Role selection and research | Partial | 14 roles (technical and government) with Pakistan Affairs, General Knowledge, Current Affairs and Situational judgment categories. Live sources: Wikipedia (technical) and, if `TAVILY_API_KEY` is set, web search limited to official domains. Without a key, only curated references are available and the UI says live retrieval is not configured. Roles are seeded from code; there is no admin screen to add roles. |
+| F. Question generation | Done | Structured LLM output with per-question difficulty and topic, citations resolved server-side, near-duplicate removal, syllabus-only questions must cite the material; fallback to excerpt-based and question-bank questions. |
+| G. Mock interview | Done | One question at a time, answers saved per question, one context-aware follow-up per question at most, pause/resume, refresh-safe session URLs, ending early assesses submitted answers. |
+| H. Assessment | Done | Six-criterion rubric (relevance, accuracy, completeness, subject knowledge, clarity, communication) with score bands; AI scores validated, otherwise rule-based estimates; method recorded per answer; answers scored in parallel. |
+| I. Reports | Done | Overall and criterion scores, strengths, improvement tips, topic scores, per-answer scores and feedback, recommendations, rubric, scoring-method statement, PDF export, history. |
+| J. Speech analysis | Partial | Browser speech recognition (optional, consent-gated), words per minute and filler words from the transcript. Pause analysis needs raw audio and is not implemented. In Chrome, speech recognition is processed by Google's service. |
+| Camera / facial analysis | Not implemented, by design | Emotional or personality inference is out of scope. Legacy `confidence_level`/`nervousness_level`/`engagement_level` columns and the `delivery_samples` table remain in the schema unused; dropping them is a destructive migration awaiting approval. |
+| Mobile app | Not implemented | The API is client-agnostic; the web UI is responsive. |
 
-## Implemented APIs and data models
+## Database
 
-- Auth: `/api/auth/register`, `/verify-email`, `/login`, `/forgot-password`, `/reset-password`, `/me`.
-- Profile: `/api/profile` (PATCH), `/password`, `/export`, account deletion.
-- CV: `/api/resumes` list/upload, `/{id}/analyze`, `/{id}` delete.
-- Syllabus: `/api/syllabi` list/upload and `/{id}` delete.
-- Roles and research: `/api/roles` and `/{id}/research` GET/POST.
-- Interviews: `/api/interviews` list/create, `/{id}`, `/start`, `/pause`, `/answers`, `/delivery`, `/complete`, `/cancel`.
-- Reports: `/api/interviews/reports/list`, `/reports/{id}`, `/reports/{id}/pdf`.
-- Dashboard: `/api/dashboard`, `/notifications`, notification read, `/support`, `/health`.
-- SQLAlchemy models cover users, email tokens, job roles, resumes and analyses, syllabi, research sources, interviews, questions, responses, speech analysis, delivery samples, scores, assessments, reports, notifications and support messages.
+Alembic revisions:
 
-## UI screens
+- `dfbeaeac275e`: initial schema.
+- `dba724c19be9`: additive only. Foreign-key indexes; `users.token_version`; `resume_analyses.method`; `syllabi.subjects_json`/`topic_method`; `research_sources.source_type`; `answer_scores.subject_knowledge`/`clarity`/`method`.
 
-- Candidate registration, login, email verification and password reset entry point.
-- Overview dashboard and preparation checklist.
-- Interview setup wizard, role research, scheduled session and live typed/voice session.
-- Interview history, report details and PDF export.
-- CV upload, role analysis and CV deletion.
-- Study material upload, extracted topics and deletion.
-- Candidate profile, consent, preferences and data export.
-- Notification center with unread state and navigation to related workspace screens.
-- Help and FAQ page, plus support messages saved to the user's account for follow-up.
+Apply with `python scripts/migrate.py`. A test applies all migrations to an empty database and asserts no drift from the models. All datetimes are stored and returned in UTC (`UTCDateTime`).
 
-## Known gaps and technical decisions
+## Testing status (2026-12-08)
 
-- The UI follows the supplied HTML design reference and the SDD's responsive, accessible candidate interface principles.
-- Browser speech recognition and speech synthesis availability varies by browser. Typed answers remain available.
-- Support messages are persisted in the database; SMTP/team routing and an administrative support inbox are not implemented. Email notification preferences do not send mail until SMTP delivery is configured.
-- The optional camera mode needs a real camera preview and a validated visual analysis implementation before it should be treated as complete. No psychological or character inference is exposed.
-- Local setup uses SQLite and local file storage. Compose is configured for PostgreSQL and persisted uploads. A hosted deployment still needs object storage, backups, TLS, production secrets, SMTP delivery and external AI/search credentials.
-- Role research has a small curated set and a Wikipedia summary lookup for technical roles. Government reference snippets can become stale and should not be described as live or verified current affairs.
-- The SDD describes a shared backend for mobile; a separate native mobile client is not present in this repository.
-- Only the Candidate role is implemented. Email, LLM, research and speech integrations can degrade to local development fallbacks where configured.
+- `pytest backend`: 42 passed (auth and lockout, owner isolation, uploads, revocation, enumeration, delete-in-use documents, migrations, AI grounding with adversarial LLM output, rubric and method labelling, end-to-end report and dashboard, timezone serialisation).
+- `npm run lint`: 0 warnings. `npm run build`: succeeds.
+- Manual browser run against a throwaway database: registration, government role setup, curated-only research status, interview with follow-up, refresh-safe session, report, PDF, dashboard progress.
+- Not verified here: real Gemini/OpenAI and Tavily calls (no keys in this environment; covered with stubbed responses), Docker Compose (Docker not installed).
 
-## Testing status
+## Known limitations
 
-- Earlier verification: `python -m pytest` — 3 passed; `npm run build` succeeded; authenticated sign-in and dashboard rendered in a local browser.
-- Current verification: `python -m pytest backend` — 14 passed, covering upload size/type checks, owner isolation, auth enforcement, CAPTCHA validation, and security headers. `npm run build`, `npm audit`, and `pip-audit -r backend/requirements.txt` passed; both dependency audits reported zero known vulnerabilities. `npm run lint` completes with five advisory React purity/effect warnings. `git diff --check` and Compose YAML parsing passed.
-- Docker and Nginx are not installed in the current environment, so the container stack and Nginx configuration could not be executed here.
+- Rule-based scoring is a rough proxy (keyword coverage, length, structure). Configure an LLM key for meaningful scores.
+- An answer can attempt prompt injection against the AI scorer; this only affects the candidate's own practice score.
+- Curated government references can become stale and are labelled as background, not current affairs.
+- Uploaded files use local or volume storage; cloud object storage and backups are deployment tasks.

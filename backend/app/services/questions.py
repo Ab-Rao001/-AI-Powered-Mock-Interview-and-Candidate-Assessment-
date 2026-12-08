@@ -224,6 +224,11 @@ def follow_up(question: Question, answer: str, category: str) -> str | None:
         text = str(payload.get("follow_up") or "").strip()
         return text[:400] if len(text) > 8 else None  # the model decided; respect a null
     if len(words) < 35:
+        # Knowledge questions need depth; behavioural ones need a personal example.
+        if category in GOVERNMENT_CATEGORIES - {"Situational judgment"}:
+            return "Can you expand on that with the specific provision, institution, or a Pakistani example that supports your point?"
+        if category in {"Technical", "Coding challenge", "System design", "Syllabus"}:
+            return "Can you explain that in more depth, with a specific example or the trade-off involved?"
         return "Can you walk through a concrete example, including what you did and what the result was?"
     if category in GOVERNMENT_CATEGORIES and not any(w in answer.lower() for w in ("pakistan", "constitution", "province", "federal")):
         return "How does this point apply in the Pakistani context, with one specific institution or example?"

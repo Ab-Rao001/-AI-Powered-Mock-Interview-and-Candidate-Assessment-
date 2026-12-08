@@ -1,0 +1,34 @@
+# Security checklist and deployment notes
+
+The screenshot is treated as a checklist reference. Controls below describe this repository's actual behavior; they are not a claim of a completed external penetration test.
+
+| Checklist item | Repository status |
+| --- | --- |
+| Owner-scoped data / IDOR protection | Candidate API routes authenticate users and scope private resources by owner. Cross-account interview, resume, and report access has regression coverage. This is application-layer authorization, not PostgreSQL-native row-level security policies. |
+| Auth on API routes | Candidate endpoints use bearer authentication. Health and authentication/verification routes are intentionally public. |
+| Never trust the frontend | IDs, enums, consent, ownership, and uploaded bytes are checked in the API. Frontend checks are only for usability. |
+| Rate limiting | Compose's Nginx limits all API traffic and applies a stricter per-IP limit to public authentication endpoints. Login also locks accounts after repeated failures. The API port is not published to the host. Configure trusted client-IP forwarding at any external load balancer. |
+| Sanitize and validate inputs | Pydantic validates request shapes and limits; whitespace-only support messages are rejected; React renders user content as text. SQLAlchemy uses bound parameters. |
+| Parameterized queries | Database access uses SQLAlchemy ORM/bound values; no string-built SQL found in application routes. |
+| CORS | Origins come from configuration, credentials are disabled, and production startup rejects local or non-HTTPS origins and requires the public origin. |
+| HTTPS | Production startup requires an HTTPS public URL. Compose is intentionally local HTTP; production TLS must terminate at a trusted ingress. HSTS is emitted by the web/API stack. |
+| Stop IDOR bugs | Ownership checks are present on uploaded documents, interviews, notifications, and reports; cross-user tests cover representative access paths. |
+| Debug mode off in production | Uvicorn is not run with reload/debug flags. FastAPI docs and OpenAPI schema are disabled in production. |
+| CAPTCHA on public forms | Production startup requires Cloudflare Turnstile. Register, login, forgot-password, and reset-password challenges are verified server-side. Local development can omit keys and does not enforce CAPTCHA. |
+| Log admin actions | Not applicable yet: there are no admin roles, admin pages, or admin actions. Add audit events before introducing administrative operations. |
+| Private storage buckets | There is no cloud bucket integration. Uploaded documents live in a Docker named volume that is not published and is not served by Nginx; container file creation uses a restrictive umask. Cloud object storage and its private ACL policy remain a deployment/future integration task. |
+| Hide admin pages properly | There are no admin pages or admin API routes in this candidate-only app. Production API documentation is disabled. |
+| Update vulnerable packages | Python pins were updated to remove the findings in the prior audit; the latest `pip-audit -r backend/requirements.txt` and `npm audit --audit-level=low` both report zero known vulnerabilities (2026-12-03). CI repeats both audits. |
+| Check file upload types | API checks extension plus PDF signature, DOCX structure, UTF-8 TXT encoding, maximum size, PDF page/text limits, DOCX entry/expanded-size/compression limits before parsing. MIME headers are not trusted. |
+| Security headers | Nginx adds CSP, frame, content type, referrer, permissions, and HSTS headers; FastAPI adds response hardening headers for direct internal API responses. Nginx marks API responses non-cacheable. |
+| Verify webhook signatures | Not applicable yet: the application has no webhook endpoints. Any future webhook must verify provider signatures and replay timestamps before processing. |
+| Claude security review | No Claude integration/tool is available in this workspace. A repository security pass and automated dependency checks are used instead; this is not represented as a Claude review. |
+
+## Production release checklist
+
+- Set `APP_ENV=production`, a random `SECRET_KEY` of at least 32 characters, PostgreSQL, and working SMTP credentials.
+- Set `PUBLIC_APP_URL` to the public HTTPS site, `CORS_ORIGINS` to its HTTPS origin, and `ALLOWED_HOSTS` to its exact hostname.
+- Set `CAPTCHA_REQUIRED=true` and provide the matching Cloudflare Turnstile site and secret keys.
+- Terminate TLS at a trusted ingress, forward the original scheme/client IP correctly, and keep API/database ports private.
+- Configure persistent backups and retention for PostgreSQL and the private uploads volume.
+- CI runs backend tests, frontend lint/build, `npm audit`, and `pip-audit -r backend/requirements.txt` on pushes and pull requests.

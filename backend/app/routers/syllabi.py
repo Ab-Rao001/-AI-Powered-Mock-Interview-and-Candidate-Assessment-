@@ -7,7 +7,7 @@ from app.config import STORAGE_DIR
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import Syllabus, User
-from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, topics_from_text
+from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, topics_from_text, validate_upload_content
 
 router = APIRouter(prefix="/api/syllabi", tags=["syllabi"])
 
@@ -42,6 +42,7 @@ async def upload_syllabus(
         raise HTTPException(400, "Upload a PDF, DOCX, or TXT file")
     try:
         data = await read_upload(file)
+        validate_upload_content(file.filename, data, allow_txt=True)
         path = save_upload(STORAGE_DIR / "syllabi", file.filename, data)
         text = extract_text(path)
     except UploadTooLarge as exc:

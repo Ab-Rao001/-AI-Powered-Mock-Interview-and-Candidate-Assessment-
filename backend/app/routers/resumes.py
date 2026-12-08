@@ -8,7 +8,7 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models import JobRole, Notification, Resume, ResumeAnalysis, User
 from app.services.cv_analysis import analyze
-from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, split_sections, find_skills
+from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, split_sections, find_skills, validate_upload_content
 
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 
@@ -65,6 +65,7 @@ async def upload_resume(
         raise HTTPException(400, "Upload a PDF or DOCX file")
     try:
         data = await read_upload(file)
+        validate_upload_content(file.filename, data, allow_txt=False)
         path = save_upload(STORAGE_DIR / "resumes", file.filename, data)
         text = extract_text(path)
     except UploadTooLarge as exc:

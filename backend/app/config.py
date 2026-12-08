@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import urlparse
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,11 +14,11 @@ class Settings(BaseSettings):
     app_name: str = "InterviewAI"
     app_env: str = "development"
     secret_key: str = "dev-change-me-interviewai-secret"
-    algorithm: str = "HS256"
     access_token_minutes: int = 60 * 24
     database_url: str = f"sqlite:///{(BASE_DIR / 'interviewai.db').as_posix()}"
     storage_dir: Path = BASE_DIR / "storage"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    allowed_hosts: str = "localhost,127.0.0.1,testserver"
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -32,6 +33,9 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 10 * 1024 * 1024
     login_max_attempts: int = 5
     login_lock_minutes: int = 15
+    captcha_required: bool = False
+    turnstile_site_key: str = ""
+    turnstile_secret_key: str = ""
 
     @model_validator(mode="after")
     def require_production_configuration(self):
@@ -50,8 +54,17 @@ class Settings(BaseSettings):
             issues.append("PUBLIC_APP_URL must use HTTPS")
         if "localhost" in self.public_app_url or "127.0.0.1" in self.public_app_url:
             issues.append("PUBLIC_APP_URL must point to the deployed application")
+        host = urlparse(self.public_app_url).hostname
+        if not self.allowed_host_list or "*" in self.allowed_host_list or (host and host.lower() not in self.allowed_host_list):
+            issues.append("ALLOWED_HOSTS must list the deployed application host without a wildcard")
+        if not self.captcha_required or not self.turnstile_site_key or not self.turnstile_secret_key:
+            issues.append("CAPTCHA_REQUIRED, TURNSTILE_SITE_KEY, and TURNSTILE_SECRET_KEY are required in production")
         if any("localhost" in origin or "127.0.0.1" in origin for origin in self.cors_origin_list):
             issues.append("CORS_ORIGINS must not contain localhost in production")
+        public_origin = urlparse(self.public_app_url)
+        expected_origin = f"{public_origin.scheme}://{public_origin.netloc}"
+        if expected_origin not in self.cors_origin_list or any(not origin.startswith("https://") for origin in self.cors_origin_list):
+            issues.append("CORS_ORIGINS must contain only HTTPS origins and include PUBLIC_APP_URL")
         if issues:
             raise ValueError("Invalid production configuration: " + "; ".join(issues))
         return self
@@ -59,6 +72,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def allowed_host_list(self) -> list[str]:
+        return [host.strip().lower() for host in self.allowed_hosts.split(",") if host.strip()]
 
 
 settings = Settings()

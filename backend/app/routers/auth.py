@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
+from starlette.requests import Request
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -10,6 +11,7 @@ from app.deps import get_current_user
 from app.models import EmailToken, User
 from app.security import create_access_token, hash_password, new_email_token, verify_password
 from app.services.mail import send_email
+from app.services.captcha import require_captcha
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -18,11 +20,13 @@ class RegisterIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=150)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    captcha_token: str | None = Field(default=None, max_length=2048)
 
 
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
+    captcha_token: str | None = Field(default=None, max_length=2048)
 
 
 class TokenIn(BaseModel):
@@ -31,11 +35,13 @@ class TokenIn(BaseModel):
 
 class ForgotIn(BaseModel):
     email: EmailStr
+    captcha_token: str | None = Field(default=None, max_length=2048)
 
 
 class ResetIn(BaseModel):
     token: str
     password: str = Field(min_length=8, max_length=128)
+    captcha_token: str | None = Field(default=None, max_length=2048)
 
 
 def _issue(db: Session, user: User, purpose: str) -> str:
@@ -82,8 +88,14 @@ def _public_user(user: User) -> dict:
     }
 
 
+@router.get("/security-config")
+def security_config():
+    return {"captcha_required": settings.captcha_required, "site_key": settings.turnstile_site_key if settings.captcha_required else ""}
+
+
 @router.post("/register")
-def register(body: RegisterIn, db: Session = Depends(get_db)):
+def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
+    require_captcha(body.captcha_token, request.client.host if request.client else None)
     email = body.email.lower()
     if db.query(User).filter(User.email == email).first():
         raise HTTPException(400, "An account with this email already exists")
@@ -120,7 +132,8 @@ def verify_email(body: TokenIn, db: Session = Depends(get_db)):
 
 
 @router.post("/login")
-def login(body: LoginIn, db: Session = Depends(get_db)):
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    require_captcha(body.captcha_token, request.client.host if request.client else None)
     user = db.query(User).filter(User.email == body.email.lower()).first()
     now = datetime.now(timezone.utc)
     if user and user.locked_until:
@@ -144,7 +157,8 @@ def login(body: LoginIn, db: Session = Depends(get_db)):
 
 
 @router.post("/forgot-password")
-def forgot(body: ForgotIn, db: Session = Depends(get_db)):
+def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)):
+    require_captcha(body.captcha_token, request.client.host if request.client else None)
     user = db.query(User).filter(User.email == body.email.lower()).first()
     response = {"message": "If that email is registered, a reset link is ready."}
     if not user:
@@ -163,7 +177,8 @@ def forgot(body: ForgotIn, db: Session = Depends(get_db)):
 
 
 @router.post("/reset-password")
-def reset(body: ResetIn, db: Session = Depends(get_db)):
+def reset(body: ResetIn, request: Request, db: Session = Depends(get_db)):
+    require_captcha(body.captcha_token, request.client.host if request.client else None)
     row = db.query(EmailToken).filter(EmailToken.token == body.token, EmailToken.purpose == "reset").first()
     if not row or row.used or _is_expired(row.expires_at):
         raise HTTPException(400, "This reset link is invalid or expired")

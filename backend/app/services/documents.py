@@ -1,5 +1,7 @@
 import json
+import io
 import re
+import zipfile
 from pathlib import Path
 
 import fitz
@@ -23,12 +25,53 @@ def extension_ok(filename: str, allow_txt: bool) -> bool:
     return allow_txt and ext == ".txt"
 
 
+def validate_upload_content(filename: str, data: bytes, allow_txt: bool) -> None:
+    """Validate file signatures and bound DOCX expansion before parsing untrusted bytes."""
+    ext = Path(filename).suffix.lower()
+    if ext == ".pdf":
+        if b"%PDF-" not in data[:1024]:
+            raise ValueError("The file content does not match a PDF")
+        return
+    if ext == ".docx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                names = set(archive.namelist())
+                if "[Content_Types].xml" not in names or "word/document.xml" not in names:
+                    raise ValueError("The file content does not match a DOCX document")
+                entries = archive.infolist()
+                if len(entries) > 2048:
+                    raise ValueError("The DOCX contains too many archive entries")
+                if sum(entry.file_size for entry in entries) > 50 * 1024 * 1024:
+                    raise ValueError("The DOCX expands beyond the supported processing limit")
+                if any(entry.file_size > 1024 * 1024 and (entry.compress_size == 0 or entry.file_size / entry.compress_size > 200) for entry in entries):
+                    raise ValueError("The DOCX compression ratio exceeds the supported limit")
+        except zipfile.BadZipFile as exc:
+            raise ValueError("The file content does not match a DOCX document") from exc
+        return
+    if ext == ".txt" and allow_txt:
+        try:
+            data.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Text documents must use UTF-8 encoding") from exc
+        return
+    raise ValueError("Unsupported file format")
+
+
 def extract_text(path: Path) -> str:
     ext = path.suffix.lower()
     if ext == ".pdf":
         doc = fitz.open(path)
         try:
-            parts = [page.get_text() or "" for page in doc]
+            if len(doc) > 500:
+                raise ValueError("The PDF has more pages than the processing limit")
+            parts = []
+            total_chars = 0
+            for page in doc:
+                text = page.get_text() or ""
+                total_chars += len(text)
+                if total_chars > 1_000_000:
+                    raise ValueError("The PDF contains more text than the processing limit")
+                parts.append(text)
         finally:
             doc.close()
         return "\n".join(parts).strip()

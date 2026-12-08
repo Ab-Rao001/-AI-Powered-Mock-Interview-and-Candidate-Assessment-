@@ -86,8 +86,18 @@ def test_resume_interview_report(tmp_path, monkeypatch):
         uploaded = client.post("/api/resumes", headers=headers, files={"file": ("cv.docx", handle, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
     assert uploaded.status_code == 200, uploaded.text
     resume_id = uploaded.json()["id"]
+    inbox = client.get("/api/notifications", headers=headers)
+    assert inbox.status_code == 200
+    uploaded_notice = next(item for item in inbox.json() if "finished processing" in item["message"])
+    assert client.post(f"/api/notifications/{uploaded_notice['id']}/read", headers=headers).json()["ok"]
     other_user = auth_headers("other-candidate@example.com", "Other Candidate")
     assert client.delete(f"/api/resumes/{resume_id}", headers=other_user).status_code == 404
+    cross_user_interview = client.post(
+        "/api/interviews",
+        headers=other_user,
+        json={"job_role_id": role["id"], "interview_type": "Technical", "resume_id": resume_id},
+    )
+    assert cross_user_interview.status_code == 400
     analyzed = client.post(f"/api/resumes/{resume_id}/analyze", headers=headers, data={"job_role_id": role["id"]})
     assert analyzed.status_code == 200, analyzed.text
     assert "match_score" in analyzed.json()["analysis"]
@@ -129,7 +139,20 @@ def test_resume_interview_report(tmp_path, monkeypatch):
     assert created.status_code == 200, created.text
     interview = created.json()
     assert interview["questions"]
+    video_request = client.post(
+        "/api/interviews",
+        headers=headers,
+        json={"job_role_id": role["id"], "interview_type": "Technical", "answer_mode": "video"},
+    )
+    assert video_request.status_code == 400
+    assert client.post(f"/api/interviews/{interview['id']}/delivery", headers=headers, json={}).status_code == 501
     first = interview["questions"][0]
+    voice_without_consent = client.post(
+        f"/api/interviews/{interview['id']}/answers",
+        headers=headers,
+        json={"question_id": first["id"], "answer_text": "This should be denied", "answer_mode": "voice"},
+    )
+    assert voice_without_consent.status_code == 403
     answer = client.post(
         f"/api/interviews/{interview['id']}/answers",
         headers=headers,
@@ -146,6 +169,8 @@ def test_resume_interview_report(tmp_path, monkeypatch):
     report = client.get(f"/api/interviews/reports/{done.json()['report_id']}", headers=headers)
     assert report.status_code == 200
     assert report.json()["overall_score"] > 0
+    assert client.get(f"/api/interviews/{interview['id']}", headers=other_user).status_code == 404
+    assert client.get(f"/api/interviews/reports/{done.json()['report_id']}", headers=other_user).status_code == 404
     pdf = client.get(f"/api/interviews/reports/{done.json()['report_id']}/pdf", headers=headers)
     assert pdf.status_code == 200
     assert pdf.headers["content-type"] == "application/pdf"
@@ -153,3 +178,26 @@ def test_resume_interview_report(tmp_path, monkeypatch):
     assert dash.status_code == 200
     assert dash.json()["completed"] >= 1
     assert STORAGE_DIR.exists()
+
+
+def test_support_message_validation_and_submission():
+    headers = auth_headers("support-candidate@example.com", "Support Candidate")
+    invalid = client.post("/api/support", headers=headers, json={"subject": "   ", "body": "          "})
+    assert invalid.status_code == 422
+    response = client.post(
+        "/api/support",
+        headers=headers,
+        json={"subject": "Question about reports", "body": "How can I export my report?"},
+    )
+    assert response.status_code == 200
+    assert response.json()["message"] == "Message saved with your account email for follow-up."
+
+
+def test_upload_type_uses_file_contents_and_rejects_malformed_documents():
+    headers = auth_headers("upload-types@example.com", "Upload Types")
+    fake_pdf = client.post("/api/resumes", headers=headers, files={"file": ("cv.pdf", b"not a PDF", "application/pdf")})
+    fake_docx = client.post("/api/syllabi", headers=headers, files={"file": ("notes.docx", b"not a DOCX", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")})
+    invalid_text = client.post("/api/syllabi", headers=headers, files={"file": ("notes.txt", b"\xff\xfe\xfa" * 20, "text/plain")})
+    assert fake_pdf.status_code == 400
+    assert fake_docx.status_code == 400
+    assert invalid_text.status_code == 400

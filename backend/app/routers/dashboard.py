@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
@@ -14,7 +14,11 @@ router = APIRouter(prefix="/api", tags=["dashboard"])
 class SupportIn(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=10, max_length=4000)
-    email: str | None = None
+
+    @field_validator("subject", "body", mode="before")
+    @classmethod
+    def trim_text(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 def _reminders(db: Session, user: User):
@@ -132,9 +136,9 @@ def mark_read(note_id: str, user: User = Depends(get_current_user), db: Session 
 
 @router.post("/support")
 def support(body: SupportIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    db.add(SupportMessage(user_id=user.id, email=body.email or user.email, subject=body.subject.strip(), body=body.body.strip()))
+    db.add(SupportMessage(user_id=user.id, email=user.email, subject=body.subject.strip(), body=body.body.strip()))
     db.commit()
-    return {"message": "Message received. We will reply to your email."}
+    return {"message": "Message saved with your account email for follow-up."}
 
 
 @router.get("/health")

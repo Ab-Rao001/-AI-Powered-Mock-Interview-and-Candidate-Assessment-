@@ -14,6 +14,8 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: python -m pip install -r backend/requirements.txt
+      - run: python -m pip install pip-audit
+      - run: python -m pip_audit -r backend/requirements.txt
       - run: python -m pytest backend
 
   frontend:
@@ -29,5 +31,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=low
       - run: npm run lint
       - run: npm run build

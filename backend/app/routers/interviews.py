@@ -50,15 +50,15 @@ class InterviewIn(BaseModel):
 
 class AnswerIn(BaseModel):
     question_id: str
-    answer_text: str = Field(min_length=1)
+    answer_text: str = Field(min_length=1, max_length=12000)
     answer_mode: str = "text"
-    duration_seconds: int = 0
-    transcript_confidence: float = 1.0
+    duration_seconds: int = Field(default=0, ge=0, le=7200)
+    transcript_confidence: float = Field(default=1.0, ge=0, le=1)
 
 
 class DeliveryIn(BaseModel):
-    brightness: float = 0
-    motion: float = 0
+    brightness: float = Field(default=0, ge=0, le=1)
+    motion: float = Field(default=0, ge=0, le=100)
     face_detected: bool = False
     face_centered: bool = False
 
@@ -211,10 +211,10 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
         raise HTTPException(400, "Duration must be 15, 25, or 40 minutes")
     if body.answer_mode not in {"video", "voice", "text"}:
         raise HTTPException(400, "Unknown answer format")
-    if body.answer_mode in {"video", "voice"} and not user.consent_audio:
+    if body.answer_mode == "video":
+        raise HTTPException(400, "Video interviews are not available yet")
+    if body.answer_mode == "voice" and not user.consent_audio:
         raise HTTPException(400, "Allow voice input in Settings before a voice or video interview")
-    if body.answer_mode == "video" and not user.consent_video:
-        raise HTTPException(400, "Allow camera analysis in Settings before a video interview, or choose text or voice")
     syllabus = None
     if body.syllabus_id:
         syllabus = db.get(Syllabus, body.syllabus_id)
@@ -313,6 +313,10 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
     row = _owned(db, interview_id, user)
     if row.status not in {"in_progress", "scheduled"}:
         raise HTTPException(400, "This interview is not accepting answers")
+    if body.answer_mode not in {"text", "voice"}:
+        raise HTTPException(400, "Choose typed answers or voice transcription")
+    if body.answer_mode == "voice" and not user.consent_audio:
+        raise HTTPException(403, "Allow voice input in Settings before using voice transcription")
     row.status = "in_progress"
     row.started_at = row.started_at or datetime.now(timezone.utc)
     question = next((q for q in row.questions if q.id == body.question_id), None)
@@ -369,20 +373,8 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
 
 @router.post("/{interview_id}/delivery")
 def add_delivery(interview_id: str, body: DeliveryIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    row = _owned(db, interview_id, user)
-    if not user.consent_video:
-        raise HTTPException(403, "Camera analysis consent is off")
-    db.add(
-        DeliverySample(
-            interview_id=row.id,
-            brightness=body.brightness,
-            motion=body.motion,
-            face_detected=body.face_detected,
-            face_centered=body.face_centered,
-        )
-    )
-    db.commit()
-    return {"message": "Sample stored"}
+    _owned(db, interview_id, user)
+    raise HTTPException(501, "Camera delivery analysis is not implemented yet")
 
 
 @router.post("/{interview_id}/complete")

@@ -21,7 +21,7 @@ AI-powered mock interview and candidate assessment platform for technical and Pa
 docker compose up --build
 ```
 
-Open [http://localhost:8080](http://localhost:8080). The API docs are at [http://localhost:8000/docs](http://localhost:8000/docs). Compose creates persistent volumes for PostgreSQL and uploaded files. `docker compose down` stops the stack and preserves data. Add `-v` only when you intentionally want to delete the local database and uploads.
+Open [http://localhost:8080](http://localhost:8080). In local development, API docs are at [http://localhost:8080/api/docs](http://localhost:8080/api/docs). Compose creates internal-only persistent volumes for PostgreSQL and uploaded files; only the web port is published and it binds to localhost. `docker compose down` stops the stack and preserves data. Add `-v` only when you intentionally want to delete the local database and uploads.
 
 AI question generation and SMTP delivery are optional in local development. Add API keys and SMTP details to `.env` to enable them. Without SMTP, the development API returns email verification and reset links in its response. Never enable development tokens on a public deployment.
 
@@ -96,3 +96,7 @@ GitHub Actions runs the backend suite plus frontend lint and build on pushes and
 ## Deployment notes
 
 Production mode requires a strong secret, PostgreSQL, SMTP credentials, a public HTTPS app URL, and non-local CORS origins. Configure TLS and backups at the deployment platform. The Compose stack is a reproducible local stack, not a hardened public deployment. Camera/facial analysis and a separate native mobile app are not implemented; see `IMPLEMENTATION_STATUS.md`.
+
+## Security configuration
+
+See [`SECURITY.md`](SECURITY.md) for the checklist, current controls, and deployment requirements. Production startup also requires a non-wildcard `ALLOWED_HOSTS` value and Cloudflare Turnstile site/secret keys with `CAPTCHA_REQUIRED=true`. Configure the real production hostname and HTTPS CORS origin in `.env`; never publish the API or database ports directly.

@@ -10,6 +10,10 @@ RUN pip install --no-cache-dir -r /app/backend/requirements.txt
 COPY backend /app/backend
 COPY alembic.ini /app/alembic.ini
 COPY scripts /app/scripts
+RUN addgroup --system app && adduser --system --ingroup app --home /app app \
+    && install -d -o app -g app /app/backend/storage/resumes /app/backend/storage/syllabi /app/backend/storage/reports \
+    && chown -R app:app /app/backend /app/scripts /app/alembic.ini
+USER app
 
 EXPOSE 8000
-CMD ["sh", "-c", "python /app/scripts/migrate.py && python -m uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "umask 077 && python /app/scripts/migrate.py && exec python -m uvicorn app.main:app --app-dir /app/backend --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=*"]

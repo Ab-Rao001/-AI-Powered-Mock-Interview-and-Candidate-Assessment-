@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 
 const API = '/api'
@@ -28,6 +28,7 @@ function App() {
   const [syllabi, setSyllabi] = useState([])
   const [interviews, setInterviews] = useState([])
   const [reports, setReports] = useState([])
+  const [notifications, setNotifications] = useState([])
   const [activeInterview, setActiveInterview] = useState(null)
   const [activeReport, setActiveReport] = useState(null)
 
@@ -38,7 +39,8 @@ function App() {
       const [me, dash, roleRows, resumeRows, syllabusRows, interviewRows, reportRows] = await Promise.all([
         request('/auth/me'), request('/dashboard'), request('/roles'), request('/resumes'), request('/syllabi'), request('/interviews'), request('/interviews/reports/list'),
       ])
-      setUser(me); setDashboard(dash); setRoles(roleRows); setResumes(resumeRows); setSyllabi(syllabusRows); setInterviews(interviewRows); setReports(reportRows)
+      const notificationRows = await request('/notifications').catch(() => [])
+      setUser(me); setDashboard(dash); setRoles(roleRows); setResumes(resumeRows); setSyllabi(syllabusRows); setInterviews(interviewRows); setReports(reportRows); setNotifications(notificationRows)
     } catch (e) {
       if (e.message.includes('Sign in') || e.message.includes('expired') || e.message.includes('Account not found')) {
         localStorage.removeItem('interviewai.token'); setToken(''); setUser(null)
@@ -46,7 +48,16 @@ function App() {
     }
   }, [])
   useEffect(() => { if (token) loadWorkspace() }, [token, loadWorkspace])
-  useEffect(() => { document.documentElement.dataset.theme = user?.theme || 'auto' }, [user?.theme])
+  useEffect(() => {
+    const root = document.documentElement
+    const theme = user?.theme || 'auto'
+    if (theme !== 'auto') { root.dataset.theme = theme; return }
+    const preference = window.matchMedia('(prefers-color-scheme: dark)')
+    const applyPreference = () => { root.dataset.theme = preference.matches ? 'dark' : 'light' }
+    applyPreference()
+    preference.addEventListener('change', applyPreference)
+    return () => preference.removeEventListener('change', applyPreference)
+  }, [user?.theme])
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const verifyToken = params.get('token')
@@ -68,6 +79,20 @@ function App() {
     setBusy(true); setError('')
     try { const row = await request(`/interviews/${id}`); setActiveInterview(row); setPage('session') }
     catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const openNotification = async item => {
+    try {
+      if (!item.read) {
+        await request(`/notifications/${item.id}/read`, { method: 'POST' })
+        setNotifications(rows => rows.map(row => row.id === item.id ? { ...row, read: true } : row))
+      }
+      const reportMatch = item.link?.match(/^\/reports\/([^/]+)$/)
+      if (reportMatch) await openReport(reportMatch[1])
+      else if (item.link?.startsWith('/resume')) setPage('resume')
+      else if (item.link?.startsWith('/history')) setPage('history')
+      else if (item.link?.startsWith('/study')) setPage('study')
+      else setPage('home')
+    } catch (e) { setError(e.message) }
   }
   const downloadReport = async id => {
     try {
@@ -93,19 +118,19 @@ function App() {
   if (!token) return <AuthScreen onAuthenticated={result => { localStorage.setItem('interviewai.token', result.access_token); setToken(result.access_token); setUser(result.user) }} error={error} clearError={() => setError('')} />
 
   const nav = [
-    ['home', 'Overview', '⌂'], ['practice', 'New interview', '✦'], ['history', 'Interview history', '◷'],
-    ['resume', 'CV analyzer', '▤'], ['study', 'Study materials', '▧'], ['reports', 'Reports', '▥'], ['settings', 'Settings', '⚙'],
+    ['home', 'Overview', '⌂', 'Home'], ['practice', 'New interview', '✦', 'Practice'], ['history', 'Interview history', '◷', 'History'],
+    ['resume', 'CV analyzer', '▤', 'CV'], ['study', 'Study materials', '▧', 'Study'], ['reports', 'Reports', '▥', 'Reports'], ['settings', 'Settings', '⚙', 'Settings'], ['help', 'Help & support', '?', 'Help'],
   ]
   return <div className="app-shell">
     <aside className="sidebar">
       <button className="brand" onClick={() => setPage('home')}><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span><small>PREPARE WITH PURPOSE</small></span></button>
       <div className="side-label">WORKSPACE</div>
-      <nav>{nav.map(([id, label, icon]) => <button key={id} aria-label={label} title={label} className={`nav-link ${page === id ? 'selected' : ''}`} onClick={() => { setPage(id); setError('') }}><span>{icon}</span>{label}{id === 'reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}</nav>
+      <nav>{nav.map(([id, label, icon, shortLabel]) => <button key={id} aria-label={label} title={label} className={`nav-link ${page === id ? 'selected' : ''}`} onClick={() => { setPage(id); setError('') }}><span className="nav-icon">{icon}</span><span className="nav-label-desktop">{label}</span><span className="nav-label-mobile">{shortLabel}</span>{id === 'reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}</nav>
       <div className="side-note"><div className="side-note-icon">✦</div><b>Small steps, stronger interviews.</b><p>Your practice history stays here so you can see your progress.</p></div>
       <button className="profile-button" onClick={() => setPage('settings')}><span className="avatar">{(user?.full_name || 'U').split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase()}</span><span className="profile-name">{user?.full_name || 'Candidate'}<small>{user?.email}</small></span><span className="more">•••</span></button>
     </aside>
     <div className="main-column">
-      <header className="topbar"><div className="crumb">Candidate workspace <span>/</span> <b>{nav.find(x => x[0] === page)?.[1] || (page === 'session' ? 'Interview session' : page === 'report' ? 'Performance report' : 'Workspace')}</b></div><div className="top-actions"><span className="secure-label">● Your private workspace</span><button className="button quiet" onClick={logout}>Sign out</button></div></header>
+      <header className="topbar"><div className="crumb">Candidate workspace <span>/</span> <b>{nav.find(x => x[0] === page)?.[1] || (page === 'session' ? 'Interview session' : page === 'report' ? 'Performance report' : 'Workspace')}</b></div><div className="top-actions"><span className="secure-label">● Your private workspace</span><NotificationCenter rows={notifications} onSelect={openNotification}/><button className="button quiet" onClick={logout}>Sign out</button></div></header>
       <main className="content">
         {error && <div role="alert" className="alert"><span>{error}</span><button onClick={() => setError('')}>×</button></div>}
         {busy && <div className="busy-line"><i /> Working…</div>}
@@ -117,6 +142,7 @@ function App() {
         {page === 'study' && <StudyPage syllabi={syllabi} onRefresh={refresh} onError={setError} notify={notify} />}
         {page === 'reports' && <ReportsPage reports={reports} onOpen={openReport} />}
         {page === 'report' && activeReport && <ReportPage report={activeReport} onBack={() => setPage('reports')} onDownload={() => downloadReport(activeReport.id)} />}
+        {page === 'help' && <HelpPage user={user} notify={notify} onError={setError} onNavigate={setPage} />}
         {page === 'settings' && user && <SettingsPage user={user} roles={roles} onSaved={async u => { setUser(u); notify('Settings saved.') }} onDeleted={logout} notify={notify} onError={setError} />}
       </main>
       <footer className="footer">InterviewAI <span>·</span> Practice insights describe your submitted answers and observable delivery cues; they are not a hiring decision or a measure of personality.</footer>
@@ -125,42 +151,94 @@ function App() {
   </div>
 }
 
+function NotificationCenter({ rows, onSelect }) {
+  const unread = rows.filter(item => !item.read).length
+  return <details className="notification-center">
+    <summary aria-label={`${unread} unread notifications`} title="Notifications"><span aria-hidden="true">♧</span>{unread > 0 && <b>{unread > 9 ? '9+' : unread}</b>}</summary>
+    <section className="notification-menu" aria-label="Notifications">
+      <div className="notification-heading"><div><h2>Notifications</h2><p>{unread ? `${unread} unread` : 'You’re all caught up.'}</p></div></div>
+      {rows.length ? <div className="notification-list">{rows.map(item => <button key={item.id} className={`notification-item ${item.read ? '' : 'unread'}`} onClick={event => { event.currentTarget.closest('details').open = false; onSelect(item) }}><span className="notification-dot"/><span className="notification-copy"><b>{item.message}</b><small>{fmtDate(item.created_at)}</small></span></button>)}</div> : <Empty icon="♧" title="No notifications" text="Interview reminders and report updates will appear here."/>}
+    </section>
+  </details>
+}
+
 function AuthScreen({ onAuthenticated, error, clearError }) {
   const [mode, setMode] = useState(() => window.location.pathname === '/reset' && new URLSearchParams(window.location.search).has('token') ? 'reset' : 'login')
   const [notice, setNotice] = useState('')
   const [form, setForm] = useState({ full_name: '', email: '', password: '' })
   const [busy, setBusy] = useState(false)
+  const [localError, setLocalError] = useState('')
+  const [security, setSecurity] = useState({ captcha_required: false, site_key: '' })
+  const [captchaToken, setCaptchaToken] = useState('')
+  const captchaElement = useRef(null)
+  const captchaWidget = useRef(null)
+  useEffect(() => { request('/auth/security-config').then(setSecurity).catch(() => {}) }, [])
+  useEffect(() => {
+    if (!security.captcha_required || !security.site_key || !captchaElement.current) return
+    let cancelled = false
+    const render = () => {
+      if (cancelled || !window.turnstile || !captchaElement.current) return
+      captchaWidget.current = window.turnstile.render(captchaElement.current, {
+        sitekey: security.site_key,
+        callback: setCaptchaToken,
+        'expired-callback': () => setCaptchaToken(''),
+        'error-callback': () => setCaptchaToken(''),
+      })
+    }
+    let script = document.querySelector('script[data-turnstile]')
+    if (!script) {
+      script = document.createElement('script')
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+      script.async = true; script.defer = true; script.dataset.turnstile = 'true'
+      script.addEventListener('load', render, { once: true })
+      document.head.appendChild(script)
+    } else if (window.turnstile) render()
+    else script.addEventListener('load', render, { once: true })
+    return () => {
+      cancelled = true
+      if (captchaWidget.current !== null && window.turnstile) window.turnstile.remove(captchaWidget.current)
+      captchaWidget.current = null
+    }
+  }, [security.captcha_required, security.site_key, mode])
   const set = e => setForm({ ...form, [e.target.name]: e.target.value })
   const submit = async e => {
-    e.preventDefault(); setBusy(true); clearError(); setNotice('')
+    e.preventDefault(); clearError(); setNotice(''); setLocalError('')
+    if (security.captcha_required && !captchaToken) { setLocalError('Complete the security check before continuing.'); return }
+    setBusy(true)
     try {
       if (mode === 'register') {
-        const result = await request('/auth/register', { method: 'POST', body: JSON.stringify(form) })
+        const result = await request('/auth/register', { method: 'POST', body: JSON.stringify({ ...form, captcha_token: captchaToken }) })
         if (result.verification_token) {
           const verified = await request('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token: result.verification_token }) })
           onAuthenticated(verified); return
         }
         setNotice('Account created. Check your inbox for the verification link, then sign in.')
       } else if (mode === 'forgot') {
-        const result = await request('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email: form.email }) })
+        const result = await request('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email: form.email, captcha_token: captchaToken }) })
         setNotice(result.reset_url ? `For this development setup, use the reset link: ${result.reset_url}` : result.message)
       } else if (mode === 'reset') {
         const resetToken = new URLSearchParams(window.location.search).get('token')
-        await request('/auth/reset-password', { method: 'POST', body: JSON.stringify({ token: resetToken, password: form.password }) })
+        await request('/auth/reset-password', { method: 'POST', body: JSON.stringify({ token: resetToken, password: form.password, captcha_token: captchaToken }) })
         setMode('login'); window.history.replaceState({}, '', '/'); setNotice('Password updated. Sign in with your new password.')
       } else {
-        const result = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email: form.email, password: form.password }) })
+        const result = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email: form.email, password: form.password, captcha_token: captchaToken }) })
         onAuthenticated(result)
       }
     } catch (e2) { clearError(); setNotice(''); window.dispatchEvent(new CustomEvent('auth-error', { detail: e2.message })) }
-    finally { setBusy(false) }
+    finally {
+      setBusy(false)
+      if (security.captcha_required) {
+        setCaptchaToken('')
+        if (captchaWidget.current !== null && window.turnstile) window.turnstile.reset(captchaWidget.current)
+      }
+    }
   }
-  const [localError, setLocalError] = useState('')
   useEffect(() => { const handler = e => setLocalError(e.detail); window.addEventListener('auth-error', handler); return () => window.removeEventListener('auth-error', handler) }, [])
   return <div className="auth-layout"><section className="auth-promo"><div className="brand promo-brand"><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span></span></div><div className="promo-copy"><div className="eyebrow">YOUR NEXT CHAPTER STARTS HERE</div><h1>Make practice<br />your advantage.</h1><p>A thoughtful space to prepare for the interview you want, one answer at a time.</p><div className="promo-points"><div><span>01</span> Questions shaped around your role</div><div><span>02</span> Feedback you can act on</div><div><span>03</span> Progress saved as you grow</div></div></div><div className="promo-foot">Built for candidates preparing across Pakistan.</div></section><section className="auth-panel"><div className="auth-card"><div className="eyebrow">CANDIDATE ACCOUNT</div><h2>{mode === 'register' ? 'Create your account' : mode === 'forgot' || mode === 'reset' ? 'Reset your password' : 'Welcome back'}</h2><p className="muted">{mode === 'register' ? 'Start building confidence with practice that fits your goals.' : mode === 'reset' ? 'Choose a new password for your account.' : 'Sign in to continue your preparation.'}</p>{(error || localError) && <div className="alert">{error || localError}</div>}{notice && <div className="notice">{notice}</div>}<form onSubmit={submit}>
     {mode === 'register' && <Field label="Full name"><input name="full_name" required minLength="2" autoComplete="name" value={form.full_name} onChange={set} placeholder="Your name" /></Field>}
     <Field label="Email address"><input type="email" name="email" required autoComplete="email" value={form.email} onChange={set} placeholder="you@example.com" /></Field>
     {mode !== 'forgot' && <Field label="Password"><input type="password" name="password" required minLength="8" autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'} value={form.password} onChange={set} placeholder="At least 8 characters" /></Field>}
+    {security.captcha_required && <div className="captcha-wrap"><div ref={captchaElement}/><small>Protected by Cloudflare Turnstile.</small></div>}
     <button className="button primary full" disabled={busy || (mode === 'reset' && !new URLSearchParams(window.location.search).get('token'))}>{busy ? 'Please wait…' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'reset' ? 'Update password' : 'Sign in'} <span>→</span></button></form>
     <div className="auth-switch">{mode === 'login' ? <><button onClick={() => { setMode('forgot'); setLocalError('') }}>Forgot password?</button><span>New here? <button onClick={() => { setMode('register'); setLocalError('') }}>Create account</button></span></> : <button onClick={() => { setMode('login'); setLocalError('') }}>← Back to sign in</button>}</div>
   </div></section></div>
@@ -213,10 +291,30 @@ function PracticePage({ user, roles, resumes, syllabi, onStart, busy }) {
   return <><PageTitle eyebrow="MAKE IT YOURS" title="Set up your interview" description="Choose what you want to practice. You can start now or put a session on your calendar."/><form className="setup-layout" onSubmit={submit}><div className="setup-main"><div className="step-indicator"><span className={step >= 1 ? 'active' : ''}>01</span><i/><span className={step >= 2 ? 'active' : ''}>02</span><i/><span className={step >= 3 ? 'active' : ''}>03</span><div><b>{step === 1 ? 'Choose a role' : step === 2 ? 'Shape your session' : 'Ready when you are'}</b><small>Step {step} of 3</small></div></div>
     {step === 1 && <section className="panel setup-panel"><div className="panel-heading"><div><h2>What role are you preparing for?</h2><p>Select a career path to tailor questions and feedback.</p></div></div><div className="segmented"><button type="button" className={group === 'technical' ? 'active' : ''} onClick={() => { setGroup('technical'); set('job_role_id', '') }}>Technical roles</button><button type="button" className={group === 'government' ? 'active' : ''} onClick={() => { setGroup('government'); set('job_role_id', '') }}>Government roles</button></div><div className="role-grid">{filteredRoles.map(role => <button type="button" className={`role-card ${config.job_role_id === role.id ? 'chosen' : ''}`} key={role.id} onClick={() => set('job_role_id', role.id)}><span className="role-icon">{role.category === 'technical' ? '⌘' : '✧'}</span><b>{role.role_name}</b><small>{role.description}</small><span className="select-dot">{config.job_role_id === role.id ? '✓' : '+'}</span></button>)}</div>{!filteredRoles.length && <Empty title="No roles available" text="The role list has not been loaded."/>}<div className="setup-footer"><span>Questions adapt to your selected role.</span><button type="button" className="button primary" disabled={!config.job_role_id} onClick={() => setStep(2)}>Continue <span>→</span></button></div></section>}
     {step === 2 && <section className="panel setup-panel"><h2>Shape your session</h2><p className="panel-sub">Pick the interview style, challenge level, and question sources.</p><div className="field-grid"><Field label="Interview category"><select value={config.interview_type} onChange={e => set('interview_type', e.target.value)}>{(selectedRole?.category === 'government' ? ['Government', 'Role knowledge', 'Behavioral', 'Mixed'] : ['Technical', 'Behavioral', 'Mixed', 'Coding challenge', 'System design', 'HR / General']).map(t => <option key={t}>{t}</option>)}</select></Field><Field label="Difficulty"><select value={config.difficulty} onChange={e => set('difficulty', e.target.value)}>{['Beginner', 'Intermediate', 'Advanced'].map(t => <option key={t}>{t}</option>)}</select></Field><Field label="Duration"><select value={config.duration_minutes} onChange={e => set('duration_minutes', e.target.value)}>{[15, 25, 40].map(n => <option value={n} key={n}>{n} minutes</option>)}</select></Field><Field label="Answer mode"><select value={config.answer_mode} onChange={e => set('answer_mode', e.target.value)}><option value="text">Typed answers</option><option value="voice" disabled={!user?.consent_audio}>Voice (transcription)</option><option value="video" disabled>Voice + camera (not available yet)</option></select></Field></div>{(config.interview_type === 'Coding challenge' || selectedRole?.coding_role) && <Field label="Coding language"><select value={config.coding_language} onChange={e => set('coding_language', e.target.value)}>{['JavaScript', 'Python', 'Java', 'C++'].map(language => <option key={language}>{language}</option>)}</select></Field>}<Field label="Question source"><select value={config.question_source} onChange={e => set('question_source', e.target.value)}><option value="mixed">Role + study material</option><option value="role">Role-based</option><option value="syllabus" disabled={!syllabi.length}>My study material</option></select></Field>{config.question_source !== 'role' && <Field label="Study material"><select value={config.syllabus_id} onChange={e => { set('syllabus_id', e.target.value); set('selected_topics', []) }}><option value="">{syllabi.length ? 'Choose an uploaded document' : 'Upload study material first'}</option>{syllabi.map(s => <option value={s.id} key={s.id}>{s.title}</option>)}</select></Field>}{topics.length > 0 && <Field label="Topics to focus on"><div className="topic-list">{topics.map(t => <label key={t} className="topic-check"><input type="checkbox" checked={config.selected_topics.includes(t)} onChange={e => set('selected_topics', e.target.checked ? [...config.selected_topics, t] : config.selected_topics.filter(x => x !== t))}/>{t}</label>)}</div></Field>}{resumes.length > 0 && <Field label="CV context (optional)"><select value={config.resume_id} onChange={e => set('resume_id', e.target.value)}><option value="">Don't include a CV</option>{resumes.map(r => <option value={r.id} key={r.id}>{r.file_name}</option>)}</select></Field>}<div className="research-box"><div><b>Role research</b><small>Review available references. Technical roles may retrieve a Wikipedia summary; government briefs are curated, not live current-affairs updates.</small>{research?.sources?.length > 0 && <small className="research-count">{research.sources.length} reference{research.sources.length === 1 ? '' : 's'} ready</small>}</div><button type="button" className="button secondary" disabled={researchBusy || !config.job_role_id} onClick={generateResearch}>{researchBusy ? 'Finding sources…' : 'Find role sources'}</button></div><div className="setup-footer"><button type="button" className="button quiet" onClick={() => setStep(1)}>← Back</button><button type="button" className="button primary" onClick={() => setStep(3)}>Review session <span>→</span></button></div></section>}
-    {step === 3 && <section className="panel setup-panel"><h2>Ready to practice?</h2><p className="panel-sub">Review your choices and choose when you’d like to begin.</p><div className="review-card"><ReviewRow label="Role" value={selectedRole?.role_name}/><ReviewRow label="Interview" value={`${config.interview_type} · ${config.difficulty}`}/><ReviewRow label="Duration" value={`${config.duration_minutes} minutes · ${config.answer_mode === 'text' ? 'Typed answers' : config.answer_mode}`}/><ReviewRow label="Question source" value={config.question_source === 'syllabus' ? 'Study material' : config.question_source === 'role' ? 'Role research' : 'Role + study material'}/></div><div className="segmented schedule-toggle"><button type="button" className={!schedule ? 'active' : ''} onClick={() => setSchedule(false)}>Start now</button><button type="button" className={schedule ? 'active' : ''} onClick={() => setSchedule(true)}>Schedule for later</button></div>{schedule && <Field label="Date and time"><input required type="datetime-local" min={new Date(Date.now() + 60000).toISOString().slice(0, 16)} value={config.scheduled_at} onChange={e => set('scheduled_at', e.target.value)}/></Field>}<div className="privacy-note">Your answers are used to prepare your practice report. Voice and camera features require your consent in Settings.</div><div className="setup-footer"><button type="button" className="button quiet" onClick={() => setStep(2)}>← Edit choices</button><button className="button primary" disabled={busy || (schedule && !config.scheduled_at)}>{busy ? 'Preparing…' : schedule ? 'Schedule interview →' : 'Begin interview →'}</button></div></section>}
+    {step === 3 && <section className="panel setup-panel"><h2>Ready to practice?</h2><p className="panel-sub">Review your choices and choose when you’d like to begin.</p><div className="review-card"><ReviewRow label="Role" value={selectedRole?.role_name}/><ReviewRow label="Interview" value={`${config.interview_type} · ${config.difficulty}`}/><ReviewRow label="Duration" value={`${config.duration_minutes} minutes · ${config.answer_mode === 'text' ? 'Typed answers' : config.answer_mode}`}/><ReviewRow label="Question source" value={config.question_source === 'syllabus' ? 'Study material' : config.question_source === 'role' ? 'Role research' : 'Role + study material'}/></div>{config.answer_mode === 'voice' && <MicrophoneCheck/>}<div className="segmented schedule-toggle"><button type="button" className={!schedule ? 'active' : ''} onClick={() => setSchedule(false)}>Start now</button><button type="button" className={schedule ? 'active' : ''} onClick={() => setSchedule(true)}>Schedule for later</button></div>{schedule && <Field label="Date and time"><input required type="datetime-local" min={new Date(Date.now() + 60000).toISOString().slice(0, 16)} value={config.scheduled_at} onChange={e => set('scheduled_at', e.target.value)}/></Field>}<div className="privacy-note">Voice transcription uses your browser’s speech recognition. A microphone check only tests access; it does not record or upload audio. Camera analysis is not available yet.</div><div className="setup-footer"><button type="button" className="button quiet" onClick={() => setStep(2)}>← Edit choices</button><button className="button primary" disabled={busy || (schedule && !config.scheduled_at)}>{busy ? 'Preparing…' : schedule ? 'Schedule interview →' : 'Begin interview →'}</button></div></section>}
   </div><aside className="setup-aside"><div className="aside-illustration">✦</div><h3>A practice session that fits you.</h3><p>Your role, level, and study topics help shape a focused set of questions.</p><div className="aside-divider"/><b>Good to know</b><ul><li>Each question is saved when you submit it.</li><li>You can end a session at any time.</li><li>Your report separates answer scores from delivery cues.</li></ul></aside></form></>
 }
 function ReviewRow({ label, value }) { return <div className="review-row"><span>{label}</span><b>{value || '—'}</b></div> }
+
+function MicrophoneCheck() {
+  const [status, setStatus] = useState('')
+  const [checking, setChecking] = useState(false)
+  const check = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) { setStatus('Microphone access is unavailable in this browser. You can still type answers.'); return }
+    setChecking(true); setStatus('')
+    let stream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      setStatus('Microphone access is ready. Nothing was recorded or uploaded.')
+    } catch (error) {
+      setStatus(error.name === 'NotAllowedError' ? 'Microphone permission was denied. You can still type answers.' : 'No microphone is available. You can still type answers.')
+    } finally {
+      stream?.getTracks().forEach(track => track.stop())
+      setChecking(false)
+    }
+  }
+  return <div className="microphone-check"><div><b>Before you begin</b><small>Test browser access to your microphone. This check never records audio.</small>{status && <small className="mic-status" role="status">{status}</small>}</div><button type="button" className="button secondary" disabled={checking} onClick={check}>{checking ? 'Checking…' : 'Test microphone'}</button></div>
+}
 
 function SessionPage({ interview, onChange, onEnd, onComplete, onError }) {
   const questions = interview.questions || []
@@ -324,7 +422,22 @@ function SettingsPage({ user, roles, onSaved, onDeleted, notify, onError }) {
   const exportData = async () => { try { const result = await request('/profile/export'); const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'interviewai-data-export.json'; a.click(); URL.revokeObjectURL(url) } catch (e) { onError(e.message) } }
   const changePassword = async () => { setPasswordBusy(true); onError(''); try { await request('/profile/password', { method: 'POST', body: JSON.stringify(passwords) }); setPasswords({ current_password: '', new_password: '' }); notify('Password updated.') } catch (e) { onError(e.message) } finally { setPasswordBusy(false) } }
   const deleteAccount = async () => { if (!window.confirm('Permanently delete your account, uploaded documents, interview history, and reports? This cannot be undone.')) return; setDeleteBusy(true); onError(''); try { await request('/profile', { method: 'DELETE' }); onDeleted() } catch (e) { onError(e.message); setDeleteBusy(false) } }
-  return <><PageTitle eyebrow="ACCOUNT AND PRIVACY" title="Settings" description="Manage your profile, preferences, and optional practice features."/><form className="settings-layout" onSubmit={save}><section className="panel settings-panel"><div className="panel-heading"><div><h2>Your profile</h2><p>Help us personalize your interview preparation.</p></div></div><div className="field-grid"><Field label="Full name"><input required minLength="2" maxLength="150" value={data.full_name || ''} onChange={e => set('full_name', e.target.value)}/></Field><Field label="Email address"><input disabled value={data.email || ''}/></Field><Field label="Education"><input value={data.education || ''} onChange={e => set('education', e.target.value)} placeholder="e.g. BS Computer Science"/></Field><Field label="Field of study"><input value={data.field_of_study || ''} onChange={e => set('field_of_study', e.target.value)} placeholder="e.g. Software Engineering"/></Field><Field label="Experience level"><select value={data.experience_level || ''} onChange={e => set('experience_level', e.target.value)}><option value="">Choose</option>{['Student', 'Fresh graduate', 'Entry level', 'Experienced'].map(x => <option key={x}>{x}</option>)}</select></Field><Field label="Target role"><select value={data.target_role_id || ''} onChange={e => set('target_role_id', e.target.value)}><option value="">Choose a role</option>{roles.map(r => <option key={r.id} value={r.id}>{r.role_name}</option>)}</select></Field></div><Field label="Professional summary"><textarea rows={3} value={data.professional_summary || ''} onChange={e => set('professional_summary', e.target.value)} placeholder="A short summary of your professional background"/></Field><Field label="Professional profile links"><textarea rows={2} value={data.profile_links || ''} onChange={e => set('profile_links', e.target.value)} placeholder="Optional links you choose to share"/></Field></section><section className="panel settings-panel"><div className="panel-heading"><div><h2>Preferences & consent</h2><p>Optional features stay off unless you choose to enable them.</p></div></div><Field label="Theme"><select value={data.theme || 'auto'} onChange={e => set('theme', e.target.value)}><option value="auto">Match device</option><option value="light">Light</option><option value="dark">Dark</option></select></Field><Toggle label="Voice input" description="Allow microphone transcription during practice sessions." checked={!!data.consent_audio} onChange={v => set('consent_audio', v)}/><Toggle label="Camera features" description="Allow camera access during a session. Visual analysis is not currently available." checked={!!data.consent_video} onChange={v => set('consent_video', v)}/><Toggle label="Professional profile analysis" description="Use the professional summary and links you provide to review consistency." checked={!!data.consent_profile_analysis} onChange={v => set('consent_profile_analysis', v)}/><Toggle label="Practice reminders" description="Show reminders for upcoming sessions in the app." checked={!!data.practice_reminders} onChange={v => set('practice_reminders', v)}/><Toggle label="Email notifications" description="Receive account and report updates by email when configured." checked={!!data.notify_email} onChange={v => set('notify_email', v)}/><div className="privacy-note">Voice and camera practice require separate consent. Video is not recorded by this app. Visual confidence and emotion inference is intentionally not presented.</div><button className="button primary" disabled={busy}>{busy ? 'Saving…' : 'Save settings →'}</button></section><section className="panel settings-panel"><div className="panel-heading"><div><h2>Change password</h2><p>Use at least 8 characters for your new password.</p></div></div><Field label="Current password"><input type="password" autoComplete="current-password" value={passwords.current_password} onChange={e => setPasswords(p => ({ ...p, current_password: e.target.value }))}/></Field><Field label="New password"><input type="password" minLength="8" autoComplete="new-password" value={passwords.new_password} onChange={e => setPasswords(p => ({ ...p, new_password: e.target.value }))}/></Field><button type="button" className="button secondary" disabled={passwordBusy || !passwords.current_password || passwords.new_password.length < 8} onClick={changePassword}>{passwordBusy ? 'Updating…' : 'Update password'}</button></section><section className="panel settings-panel"><div className="panel-heading"><div><h2>Data controls</h2><p>Download a copy or permanently delete your account and uploaded data.</p></div></div><div className="row-actions"><button type="button" className="button secondary" onClick={exportData}>Export my data ↓</button><button type="button" className="button danger-button" disabled={deleteBusy} onClick={deleteAccount}>{deleteBusy ? 'Deleting…' : 'Delete my account'}</button></div></section></form></>
+  return <><PageTitle eyebrow="ACCOUNT AND PRIVACY" title="Settings" description="Manage your profile, preferences, and optional practice features."/><form className="settings-layout" onSubmit={save}><section className="panel settings-panel"><div className="panel-heading"><div><h2>Your profile</h2><p>Help us personalize your interview preparation.</p></div></div><div className="field-grid"><Field label="Full name"><input required minLength="2" maxLength="150" value={data.full_name || ''} onChange={e => set('full_name', e.target.value)}/></Field><Field label="Email address"><input disabled value={data.email || ''}/></Field><Field label="Education"><input value={data.education || ''} onChange={e => set('education', e.target.value)} placeholder="e.g. BS Computer Science"/></Field><Field label="Field of study"><input value={data.field_of_study || ''} onChange={e => set('field_of_study', e.target.value)} placeholder="e.g. Software Engineering"/></Field><Field label="Experience level"><select value={data.experience_level || ''} onChange={e => set('experience_level', e.target.value)}><option value="">Choose</option>{['Student', 'Fresh graduate', 'Entry level', 'Experienced'].map(x => <option key={x}>{x}</option>)}</select></Field><Field label="Target role"><select value={data.target_role_id || ''} onChange={e => set('target_role_id', e.target.value)}><option value="">Choose a role</option>{roles.map(r => <option key={r.id} value={r.id}>{r.role_name}</option>)}</select></Field></div><Field label="Professional summary"><textarea rows={3} value={data.professional_summary || ''} onChange={e => set('professional_summary', e.target.value)} placeholder="A short summary of your professional background"/></Field><Field label="Professional profile links"><textarea rows={2} value={data.profile_links || ''} onChange={e => set('profile_links', e.target.value)} placeholder="Optional links you choose to share"/></Field></section><section className="panel settings-panel"><div className="panel-heading"><div><h2>Preferences & consent</h2><p>Optional features stay off unless you choose to enable them.</p></div></div><Field label="Theme"><select value={data.theme || 'auto'} onChange={e => set('theme', e.target.value)}><option value="auto">Match device</option><option value="light">Light</option><option value="dark">Dark</option></select></Field><Toggle label="Voice input" description="Allow microphone transcription during practice sessions." checked={!!data.consent_audio} onChange={v => set('consent_audio', v)}/><Toggle label="Camera features" description="Consent is stored, but camera capture and visual analysis are not implemented yet." checked={!!data.consent_video} onChange={v => set('consent_video', v)}/><Toggle label="Professional profile analysis" description="Use the professional summary and links you provide to review consistency." checked={!!data.consent_profile_analysis} onChange={v => set('consent_profile_analysis', v)}/><Toggle label="Practice reminders" description="Show reminders for upcoming sessions in the app." checked={!!data.practice_reminders} onChange={v => set('practice_reminders', v)}/><Toggle label="Email notifications" description="Receive account and report updates by email when configured." checked={!!data.notify_email} onChange={v => set('notify_email', v)}/><div className="privacy-note">Voice and camera practice require separate consent. Video is not recorded by this app. Visual confidence and emotion inference is intentionally not presented.</div><button className="button primary" disabled={busy}>{busy ? 'Saving…' : 'Save settings →'}</button></section><section className="panel settings-panel"><div className="panel-heading"><div><h2>Change password</h2><p>Use at least 8 characters for your new password.</p></div></div><Field label="Current password"><input type="password" autoComplete="current-password" value={passwords.current_password} onChange={e => setPasswords(p => ({ ...p, current_password: e.target.value }))}/></Field><Field label="New password"><input type="password" minLength="8" autoComplete="new-password" value={passwords.new_password} onChange={e => setPasswords(p => ({ ...p, new_password: e.target.value }))}/></Field><button type="button" className="button secondary" disabled={passwordBusy || !passwords.current_password || passwords.new_password.length < 8} onClick={changePassword}>{passwordBusy ? 'Updating…' : 'Update password'}</button></section><section className="panel settings-panel"><div className="panel-heading"><div><h2>Data controls</h2><p>Download a copy or permanently delete your account and uploaded data.</p></div></div><div className="row-actions"><button type="button" className="button secondary" onClick={exportData}>Export my data ↓</button><button type="button" className="button danger-button" disabled={deleteBusy} onClick={deleteAccount}>{deleteBusy ? 'Deleting…' : 'Delete my account'}</button></div></section></form></>
+}
+function HelpPage({ user, notify, onError, onNavigate }) {
+  const [subject, setSubject] = useState('')
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async event => {
+    event.preventDefault(); onError('')
+    if (subject.trim().length < 3 || message.trim().length < 10) { onError('Add a subject and a message with at least 10 characters.'); return }
+    setBusy(true)
+    try {
+      const result = await request('/support', { method: 'POST', body: JSON.stringify({ subject: subject.trim(), body: message.trim() }) })
+      setSubject(''); setMessage(''); notify(result.message)
+    } catch (error) { onError(error.message) } finally { setBusy(false) }
+  }
+  return <><PageTitle eyebrow="HELP AND SUPPORT" title="How can we help?" description="Find answers to common questions or save a support message to your account."/><div className="help-grid"><section className="panel support-panel"><div className="panel-heading"><div><h2>Contact support</h2><p>Your message is saved to your account with the email address shown.</p></div></div><form onSubmit={submit}><Field label="Your email"><input type="email" readOnly value={user.email}/></Field><Field label="Subject"><input required minLength="3" maxLength="200" value={subject} onChange={event => setSubject(event.target.value)} placeholder="What do you need help with?"/></Field><Field label="Message"><textarea required minLength="10" maxLength="4000" rows={6} value={message} onChange={event => setMessage(event.target.value)} placeholder="Describe the issue or question…"/></Field><button className="button primary" disabled={busy}>{busy ? 'Saving…' : 'Save message →'}</button></form></section><section className="panel faq-panel"><div className="panel-heading"><div><h2>Quick answers</h2><p>What to expect from the current website.</p></div></div><details><summary>Which documents can I upload?</summary><p>CVs support PDF and DOCX. Study materials support PDF, DOCX, and TXT. Scanned image-only documents are not processed.</p></details><details><summary>Does voice mode record me?</summary><p>Voice input uses browser speech recognition to fill your answer. The microphone pre-check only verifies access; it does not save audio.</p></details><details><summary>Does the score decide whether I’m hireable?</summary><p>No. Scores are practice feedback about the answers you submitted, not a hiring decision or a measure of personality.</p></details><details><summary>Can I use video or camera analysis?</summary><p>Not yet. Camera capture and visual analysis are not available in this website.</p></details><button type="button" className="button secondary" onClick={() => onNavigate('settings')}>Review privacy and consent settings →</button></section></div></>
 }
 function Toggle({ label, description, checked, onChange }) { return <label className="toggle-row"><span><b>{label}</b><small>{description}</small></span><input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)}/><i/></label> }
 

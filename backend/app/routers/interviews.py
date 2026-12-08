@@ -1,4 +1,3 @@
-import json
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,9 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import (
-    AnswerScore,
     Assessment,
-    DeliverySample,
     Interview,
     InterviewResponse,
     JobRole,
@@ -24,7 +21,7 @@ from app.models import (
     Syllabus,
     User,
 )
-from app.services.assessment import build_assessment, score_answer
+from app.services import reports
 from app.services.documents import dumps, loads
 from app.services.questions import build_questions, follow_up
 from app.services.reports_pdf import write_report_pdf
@@ -401,110 +398,17 @@ def add_delivery(interview_id: str, body: DeliveryIn, user: User = Depends(get_c
 @router.post("/{interview_id}/complete")
 def complete_interview(interview_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     row = _owned(db, interview_id, user)
-    responses = [q.response for q in row.questions if q.response and q.response.answer_text.strip()]
-    if not responses:
+    if row.assessment:
+        return {"report_id": row.assessment.report.id if row.assessment.report else None, "interview_id": row.id,
+                "overall_score": row.assessment.overall_score}
+    if not any(q.response and q.response.answer_text.strip() for q in row.questions):
         row.status = "cancelled"
         row.completed_at = datetime.now(timezone.utc)
         db.commit()
         raise HTTPException(400, "Submit at least one answer before finishing")
-    if row.assessment:
-        return {"report_id": row.assessment.report.id if row.assessment.report else None, "interview_id": row.id}
-    scores = []
-    for question in row.questions:
-        if not question.response:
-            continue
-        existing = db.query(AnswerScore).filter(AnswerScore.response_id == question.response.id).first()
-        if existing:
-            db.delete(existing)
-            db.flush()
-        score = score_answer(question, question.response, row.interview_type)
-        db.add(score)
-        scores.append(score)
-    db.flush()
-    samples = db.query(DeliverySample).filter(DeliverySample.interview_id == row.id).all()
-    try:
-        assessment, details, delivery = build_assessment(row, scores, samples)
-    except ValueError as exc:
-        raise HTTPException(400, "Assessment needs submitted answers") from exc
-    db.add(assessment)
-    db.flush()
-    for detail in details:
-        detail.assessment_id = assessment.id
-        db.add(detail)
-    answer_payload = []
-    score_by_response = {s.response_id: s for s in scores}
-    for question in sorted(row.questions, key=lambda q: q.order_index):
-        if not question.response:
-            continue
-        sc = score_by_response.get(question.response.id)
-        answer_payload.append(
-            {
-                "question": question.question_text,
-                "answer": question.response.answer_text,
-                "topic": question.topic,
-                "source_title": question.source_title,
-                "source_url": question.source_url,
-                "is_followup": question.is_followup,
-                "relevance": sc.relevance if sc else None,
-                "accuracy": sc.accuracy if sc else None,
-                "completeness": sc.completeness if sc else None,
-                "communication": sc.communication if sc else None,
-                "comments": sc.comments if sc else "",
-                "rewrite": sc.rewrite if sc else "",
-                "low_confidence": sc.low_confidence if sc else False,
-                "speech": {
-                    "pace_feedback": question.response.speech.pace_feedback,
-                    "clarity_feedback": question.response.speech.clarity_feedback,
-                    "filler_word_observations": question.response.speech.filler_word_observations,
-                }
-                if question.response.speech
-                else None,
-            }
-        )
-    recommendations = []
-    weak = [d for d in details if d.score < 70]
-    if any(d.criterion == "Completeness" and d.score < 70 for d in details):
-        recommendations.append({"title": "Add a concrete example", "detail": "Use a short story with a result."})
-    if any(d.criterion == "Communication" and d.score < 75 for d in details):
-        recommendations.append({"title": "Tighten the wording", "detail": "Shorter sentences and fewer fillers."})
-    if row.interview_type == "Government":
-        recommendations.append({"title": "Name a Pakistan-specific example", "detail": "Mention an institution, amendment, or current issue."})
-    elif row.interview_type in {"Behavioral", "HR / General"}:
-        recommendations.append({"title": "Practice structured answers", "detail": "Situation, action, then result."})
-    else:
-        recommendations.append({"title": "Add a measurable result", "detail": "Include a number, trade-off, or constraint."})
-    if not weak:
-        recommendations.append({"title": "Raise the difficulty", "detail": "Try an advanced session on the same role."})
-    content = {
-        "role": row.role.role_name,
-        "interview_type": row.interview_type,
-        "difficulty": row.difficulty,
-        "duration_minutes": row.duration_minutes,
-        "overall_score": assessment.overall_score,
-        "feedback": assessment.feedback,
-        "completed_at": datetime.now(timezone.utc).isoformat(),
-        "details": [{"criterion": d.criterion, "score": d.score, "comments": d.comments} for d in details],
-        "answers": answer_payload,
-        "recommendations": recommendations,
-        "confidence_level": assessment.confidence_level,
-        "nervousness_level": assessment.nervousness_level,
-        "engagement_level": assessment.engagement_level,
-        "delivery_note": delivery["note"],
-        "delivery_output_confidence": delivery["output_confidence"],
-        "disclaimer": "This assessment is practice guidance. It is not a hiring decision or a measure of personality or character.",
-    }
-    report = Report(assessment_id=assessment.id, report_content=json.dumps(content))
-    db.add(report)
-    db.flush()
-    try:
-        report.pdf_path = write_report_pdf(report.id, content)
-    except Exception:
-        report.pdf_path = ""
-    row.status = "completed"
-    row.completed_at = datetime.now(timezone.utc)
-    db.add(Notification(user_id=user.id, message=f"Report ready: {row.role.role_name}.", link=f"/reports/{report.id}"))
+    report = reports.complete(db, row)
     db.commit()
-    return {"report_id": report.id, "interview_id": row.id, "overall_score": assessment.overall_score}
+    return {"report_id": report.id, "interview_id": row.id, "overall_score": report.assessment.overall_score}
 
 
 @router.post("/{interview_id}/cancel")

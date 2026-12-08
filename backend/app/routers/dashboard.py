@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import Assessment, Interview, Notification, SupportMessage, User
+from app.models import AnswerScore, Interview, InterviewResponse, Notification, Question, SupportMessage, User
+from app.services.assessment import RUBRIC, answer_average
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
@@ -41,6 +42,24 @@ def _reminders(db: Session, user: User):
     db.commit()
 
 
+def _topic_progress(db: Session, user: User, limit: int = 6) -> list[dict]:
+    """Average answer score per question topic across completed interviews, weakest first."""
+    rows = (
+        db.query(Question.topic, AnswerScore)
+        .join(InterviewResponse, InterviewResponse.question_id == Question.id)
+        .join(AnswerScore, AnswerScore.response_id == InterviewResponse.id)
+        .join(Interview, Interview.id == Question.interview_id)
+        .filter(Interview.user_id == user.id, Interview.status == "completed")
+        .all()
+    )
+    by_topic: dict[str, list[float]] = {}
+    for topic, score in rows:
+        if topic:
+            by_topic.setdefault(topic, []).append(answer_average(score))
+    out = [{"topic": t, "score": round(sum(v) / len(v), 1), "answers": len(v)} for t, v in by_topic.items()]
+    return sorted(out, key=lambda item: item["score"])[:limit]
+
+
 @router.get("/dashboard")
 def dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _reminders(db, user)
@@ -58,7 +77,7 @@ def dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_
     category_scores = [
         {"category": name, "score": round(sum(vals) / len(vals), 1)} for name, vals in by_type.items()
     ]
-    criterion = {"Relevance": [], "Accuracy": [], "Completeness": [], "Communication": []}
+    criterion = {name: [] for name in RUBRIC}
     for row in completed:
         for detail in row.assessment.details:
             if detail.criterion in criterion:
@@ -68,6 +87,11 @@ def dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_
         if vals:
             weak.append({"name": name, "score": round(sum(vals) / len(vals), 1)})
     weak.sort(key=lambda x: x["score"])
+    topics = _topic_progress(db, user)
+    by_role: dict[str, list[float]] = {}
+    for row in completed:
+        by_role.setdefault(row.role.role_name if row.role else "Other", []).append(row.assessment.overall_score)
+    role_scores = [{"role": name, "score": round(sum(v) / len(v), 1), "sessions": len(v)} for name, v in by_role.items()]
     recent = sorted(rows, key=lambda r: r.completed_at or r.started_at or r.scheduled_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:5]
     upcoming = [r for r in rows if r.status == "scheduled"]
     trend = [
@@ -84,6 +108,8 @@ def dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_
         "trend": trend,
         "categories": category_scores,
         "focus": weak[:3],
+        "topics": topics,
+        "roles": sorted(role_scores, key=lambda r: -r["sessions"]),
         "resume_ready": any(r.is_active and r.status == "processed" for r in user.resumes),
         "recent": [
             {

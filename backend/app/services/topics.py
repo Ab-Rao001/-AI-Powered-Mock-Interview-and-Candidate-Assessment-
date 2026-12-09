@@ -5,11 +5,12 @@ Order of methods (returned as ``method``):
 1. ``structure``: the document has subject headings (ALL CAPS, or "Unit/Chapter/Module N"),
    so each topic heading belongs to the subject it appears under. Topics that sit before the
    first subject are placed under the subject closest in meaning (embedding model).
-2. ``model``: no subject headings, so topic headings are grouped by meaning with the
+2. ``ai``: no subject headings, so Gemma 3 (local, or another configured LLM) groups the
+   headings into named subjects. It sees heading candidates and a sample, never the whole
+   document, and topics not found in the document are discarded.
+3. ``model``: no LLM available, so topic headings are grouped by meaning with the
    sentence-embedding model (agglomerative clustering on each heading plus the text under it);
    each group is named after its most central heading.
-3. ``ai``: no embedding model, an LLM groups the headings (it sees heading candidates and a
-   sample, never the whole document), and topics not found in the document are discarded.
 4. ``rules``: headings as a single flat list.
 
 Every subject and topic is text from the document.
@@ -22,6 +23,10 @@ from app.ml import models as ml
 from app.services.documents import topics_from_text
 from app.services.llm import complete_json
 from app.services.retrieval import chunk_text, normalise, tokens
+
+TOPICS_SCHEMA = {"type": "object", "properties": {"subjects": {"type": "array", "items": {"type": "object", "properties": {
+    "subject": {"type": "string"}, "topics": {"type": "array", "items": {"type": "string"}}}, "required": ["subject", "topics"]}}},
+    "required": ["subjects"]}
 
 MAX_SUBJECTS = 8
 MAX_TOPICS_PER_SUBJECT = 12
@@ -130,17 +135,8 @@ def _limit(subjects: list[dict]) -> tuple[list[dict], list[str]] | None:
     return (out, flat) if flat else None
 
 
-def extract_subjects(text: str, title: str = "") -> tuple[list[dict], list[str], str]:
-    """Return (subjects, flat topic list, method): "structure", "model", "ai" or "rules"."""
-    rule_topics = topics_from_text(text)
-    fallback = ([{"subject": (title or "Study material")[:150], "topics": rule_topics}] if rule_topics else [], rule_topics, "rules")
-    sections = _sections(text)
-    structured = _by_structure(sections)
-    if structured:
-        return structured[0], structured[1], "structure"
-    grouped = _by_meaning(sections)
-    if grouped:
-        return grouped[0], grouped[1], "model"
+def _llm_subjects(text: str, title: str = "") -> tuple[list[dict], list[str]] | None:
+    """Gemma 3 (or another configured LLM) groups the document's headings; ungrounded topics are discarded."""
     headings = _heading_candidates(text)
     sample = "\n\n".join(chunk_text(text)[:4])[:3500]
     payload = complete_json(
@@ -149,9 +145,10 @@ def extract_subjects(text: str, title: str = "") -> tuple[list[dict], list[str],
         f"Return JSON {{\"subjects\": [{{\"subject\": string, \"topics\": [string]}}]}} with at most {MAX_SUBJECTS} subjects "
         f"and {MAX_TOPICS_PER_SUBJECT} topics each.",
         f"Title: {title}\nHeading candidates:\n" + "\n".join(f"- {h}" for h in headings) + f"\n\nText sample:\n{sample}",
+        task="topics", schema=TOPICS_SCHEMA,
     )
     if not payload or not isinstance(payload.get("subjects"), list):
-        return fallback
+        return None
     text_norm = normalise(text)
     subjects, flat = [], []
     for item in payload["subjects"][:MAX_SUBJECTS]:
@@ -168,6 +165,16 @@ def extract_subjects(text: str, title: str = "") -> tuple[list[dict], list[str],
                 break
         if subject and kept:
             subjects.append({"subject": subject, "topics": kept})
-    if not flat:
-        return fallback
-    return subjects, flat, "ai"
+    return (subjects, flat) if flat else None
+
+
+def extract_subjects(text: str, title: str = "") -> tuple[list[dict], list[str], str]:
+    """Return (subjects, flat topic list, method): "structure", "ai", "model" or "rules"."""
+    rule_topics = topics_from_text(text)
+    sections = _sections(text)
+    for method, result in (("structure", lambda: _by_structure(sections)), ("ai", lambda: _llm_subjects(text, title)),
+                           ("model", lambda: _by_meaning(sections))):
+        found = result()
+        if found:
+            return found[0], found[1], method
+    return ([{"subject": (title or "Study material")[:150], "topics": rule_topics}] if rule_topics else [], rule_topics, "rules")

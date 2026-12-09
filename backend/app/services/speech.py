@@ -3,7 +3,7 @@ import re
 FILLERS = ("um", "uh", "erm", "like", "you know", "sort of", "kind of", "basically", "actually")
 
 
-def analyze_speech(answer: str, duration_seconds: int) -> dict:
+def analyze_speech(answer: str, duration_seconds: int, pauses: list[float] | None = None, speaking_seconds: float = 0) -> dict:
     words = re.findall(r"[A-Za-z']+", answer)
     count = len(words)
     low = answer.lower()
@@ -13,7 +13,9 @@ def analyze_speech(answer: str, duration_seconds: int) -> dict:
         if n:
             found.extend([filler] * n)
     wpm = 0.0
-    if duration_seconds and duration_seconds > 0 and count:
+    if speaking_seconds and count:  # measured from the recording (Whisper word timestamps)
+        wpm = round(count / (speaking_seconds / 60), 1)
+    elif duration_seconds and duration_seconds > 0 and count:
         wpm = round(count / (duration_seconds / 60), 1)
     elif count:
         wpm = 0.0
@@ -36,13 +38,23 @@ def analyze_speech(answer: str, duration_seconds: int) -> dict:
         if long_sentences
         else "Sentences are short enough to follow."
     )
-    pauses = "Pause timing needs an audio recording. This check uses the transcript and the duration you submitted."
+    if pauses is None:
+        pause_note = "Pause timing needs an audio recording. This check uses the transcript and the duration you submitted."
+    else:
+        long_pauses = [p for p in pauses if p >= 2.0]
+        if long_pauses:
+            pause_note = (f"{len(long_pauses)} long pause(s) of 2 seconds or more (longest {max(long_pauses):.1f} s). "
+                          "A short pause to think is fine; plan the next point before you start it.")
+        elif pauses:
+            pause_note = f"{len(pauses)} short pause(s) between phrases and no long silences: a steady delivery."
+        else:
+            pause_note = "No noticeable pauses were measured in the recording."
     return {
         "words_per_minute": wpm,
         "filler_count": len(found),
         "filler_words": ", ".join(found),
         "clarity_feedback": clarity,
         "pace_feedback": pace,
-        "pause_observations": pauses,
+        "pause_observations": pause_note,
         "filler_word_observations": filler_note,
     }

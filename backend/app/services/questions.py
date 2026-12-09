@@ -105,6 +105,22 @@ def _jaccard(a: str, b: str) -> float:
     return len(ta & tb) / len(ta | tb) if ta and tb else 0.0
 
 
+FOLLOW_UP_SCHEMA = {"type": "object", "properties": {"follow_up": {"type": ["string", "null"]}}, "required": ["follow_up"]}
+QUESTION_SCHEMA = {
+    "type": "object",
+    "properties": {"questions": {"type": "array", "minItems": 1, "maxItems": 12, "items": {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string"}, "topic": {"type": "string"},
+            "difficulty": {"type": "string", "enum": ["Easy", "Medium", "Hard"]},
+            "key_points": {"type": "string"}, "cites": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["question", "topic", "difficulty", "key_points", "cites"],
+    }}},
+    "required": ["questions"],
+}
+
+
 def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllabus: Syllabus | None,
               sources: list[ResearchSource], excerpts: list[dict], count: int) -> list[dict] | None:
     source_map = {f"S{i + 1}": s for i, s in enumerate(sources[:6])}
@@ -117,10 +133,14 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
     material = "\n".join(f"[{key}] Topic: {e['topic']}\n{e['text'][:700]}" for key, e in excerpt_map.items()) or "(none)"
     cv = select_context(resume.extracted_text or "", f"{role.role_name} {role.requirements}", budget=1800) if resume else ""
     syllabus_only = interview.question_source == "syllabus"
-    rules = (
-        "Every question must be answerable from, and cite, at least one [M#] excerpt." if syllabus_only
-        else "Ground questions in the provided context where possible and cite the labels you used; a question may cite nothing only if it tests general role knowledge."
-    )
+    if syllabus_only:
+        rules = "Every question must be answerable from, and cite, at least one [M#] excerpt."
+    elif not source_map and not excerpt_map:
+        rules = ("No research sources or study material are provided, which is expected: write questions that test the "
+                 "general knowledge and skills this role requires, and leave \"cites\" empty.")
+    else:
+        rules = ("Ground questions in the provided context where possible and cite only labels that appear in it; "
+                 "a question that tests general role knowledge cites nothing.")
     payload = complete_json(
         "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
         "Use only the provided context for any facts; never state a current event, figure, or date that is not in the context. "
@@ -131,7 +151,8 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         f"Role: {role.role_name} ({role.category})\nRole requirements: {role.requirements}\n"
         f"Interview category: {interview.interview_type}\nTarget difficulty: {interview.difficulty} (mostly at this level)\n"
         f"Number of questions: {count}\n\nResearch sources:\n{research}\n\nStudy material excerpts:\n{material}\n\n"
-        f"Relevant CV sections (ask about the candidate's real experience only):\n{cv or '(none)'}",
+        f"Relevant CV sections (ask about the candidate's real experience only):\n{cv or '(none)'}", task="government_questions" if interview.interview_type in GOVERNMENT_CATEGORIES else "questions",
+        schema=QUESTION_SCHEMA,
     )
     if not payload or not isinstance(payload.get("questions"), list):
         return None
@@ -251,7 +272,7 @@ def follow_up(question: Question, answer: str, category: str) -> str | None:
                 "You are a mock interviewer. The candidate's answer was judged incomplete. Write ONE short follow-up question "
                 "that refers to something the candidate said and asks about a key point they did not cover. "
                 "Return JSON {\"follow_up\": string}.",
-                f"Question: {question.question_text}\nKey points: {question.reference_points}\nCandidate answer: {answer[:2000]}",
+                f"Question: {question.question_text}\nKey points: {question.reference_points}\nCandidate answer: {answer[:2000]}", task="follow_up", schema=FOLLOW_UP_SCHEMA,
             )
             text = str((wording or {}).get("follow_up") or "").strip()
             return text[:400] if len(text) > 8 else _model_follow_up(question, answer, category)
@@ -262,7 +283,7 @@ def follow_up(question: Question, answer: str, category: str) -> str | None:
         "Ask only if the answer is thin, vague, misses a key point, or lacks an example, and make the follow-up refer to "
         "something the candidate actually said. Do not ask if the answer is already specific. "
         "Return JSON {\"follow_up\": string or null}.",
-        f"Category: {category}\nQuestion: {question.question_text}\nKey points: {question.reference_points}\nCandidate answer: {answer[:2000]}",
+        f"Category: {category}\nQuestion: {question.question_text}\nKey points: {question.reference_points}\nCandidate answer: {answer[:2000]}", task="follow_up", schema=FOLLOW_UP_SCHEMA,
     )
     if payload is not None:
         text = str(payload.get("follow_up") or "").strip()

@@ -62,6 +62,9 @@ Open the Vite URL (normally [http://localhost:5173](http://localhost:5173)). Its
 | `EXPOSE_DEV_TOKENS` | Returns verification/reset links only for local development; must be `false` in production. |
 | `PUBLIC_APP_URL`, `CORS_ORIGINS` | Deployed web origin and allowed browser origins. |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LLM_TIMEOUT_SECONDS` | Optional LLM integrations (Gemini is used first if both are set). Without a key the app uses its question bank and rule-based scoring, and reports say so. |
+| `OLLAMA_URL`, `OLLAMA_MAIN_MODEL`, `OLLAMA_LIGHT_MODEL`, `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_THREADS` | Local language models via Ollama (default Qwen3-4B and Gemma 3 4B), tried before Gemini/OpenAI. Empty `OLLAMA_URL` disables them. |
+| `ANSWER_SCORER` | `model` (default: trained classifier scores, LLM writes feedback) or `llm` (Qwen scores all criteria; use after a fine-tune that beats the classifier). |
+| `WHISPER_ENABLED`, `WHISPER_MODEL` | Server-side speech recognition for voice answers (faster-whisper `small`, ~480 MB, downloaded on first use). Audio is never stored. |
 | `ML_ENABLED`, `ML_CACHE_DIR` | Local trained models (default on). The embedding model (~90 MB) is downloaded into `backend/ml/cache` on first use; the Docker image includes it. |
 | `TAVILY_API_KEY` | Optional live web search for role research, restricted to official/authoritative domains. Without it, research uses Wikipedia (technical roles) and curated references labelled as such. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification, password reset and notification delivery. Required for production startup. |
@@ -77,6 +80,25 @@ The backend runs its own models on the CPU, with no API key: a pretrained senten
 - **Answer scoring** and **follow-up decisions**: trained on SciEntsBank (about 5,000 human-graded answers); 0.415 macro-F1 on questions the model never saw (majority baseline 0.146).
 - **CV job category**: trained on ResumeAtlas (13,389 CVs, 43 categories); 81.4% accuracy, 93.4% top-3 on held-out CVs.
 - **Requirement matching, study-topic grouping, question ranking and retrieval** use the embedding model.
+
+### Local language models and speech
+
+| Module | Model | Approach |
+| --- | --- | --- |
+| CV text extraction | PyMuPDF / python-docx | no AI |
+| CV analysis, interview and government questions, follow-ups, answer feedback/evaluation | Qwen3-4B (Ollama) | fine-tune pipeline in [backend/ml/finetune](backend/ml/finetune/README.md); government questions and role research use retrieved sources (RAG) |
+| Study-topic grouping, report summaries | Gemma 3 4B (Ollama) | base model, output checked against the document/report |
+| Speech recognition | Whisper small (faster-whisper) | separate model, CPU int8 |
+
+Every LLM call asks for JSON that matches a schema, and the result passes the same checks as before (verbatim CV evidence that supports the claim, citations to real sources, topics found in the document). On a CPU each call takes roughly 20-60 s, so answers are scored in the background while the candidate answers the next question, and the report's written summary is added in the background after the report opens. With Ollama stopped, the app falls back to Gemini/OpenAI if configured, then to the trained models and rules.
+
+Start Ollama with its models on drive E: (PowerShell):
+
+```powershell
+$env:OLLAMA_MODELS = 'E:\ollama\models'; E:\ollama\bin\ollama.exe serve
+```
+
+With Docker Compose, run `docker compose --profile llm up --build` to add an Ollama container (no published port), then pull the models once with `docker compose exec ollama ollama pull qwen3:4b` and `... gemma3:4b`. Without the profile the API uses its fallbacks. Whisper's model is cached in the `model_cache` volume.
 
 Gemini/OpenAI remain optional: with a key they write feedback wording, and they take over only where no trained model applies. See [backend/ml/README.md](backend/ml/README.md) for datasets, evaluation, limitations and how to retrain.
 

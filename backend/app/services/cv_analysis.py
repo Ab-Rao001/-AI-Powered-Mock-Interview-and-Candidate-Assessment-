@@ -20,6 +20,21 @@ from app.services.documents import find_skills, loads
 from app.services.llm import complete_json
 from app.services.retrieval import quote_in_text, select_context
 
+_STR_LIST = {"type": "array", "items": {"type": "string"}}
+CV_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "findings": {"type": "array", "items": {"type": "object", "properties": {
+            "text": {"type": "string"}, "evidence": {"type": "string"},
+            "category": {"type": "string", "enum": ["qualification", "skill", "experience", "strength"]}},
+            "required": ["text", "evidence", "category"]}},
+        "matched_requirements": {"type": "array", "items": {"type": "object", "properties": {
+            "requirement": {"type": "string"}, "evidence": {"type": "string"}}, "required": ["requirement", "evidence"]}},
+        "improvement_areas": _STR_LIST, "suggestions": _STR_LIST,
+    },
+    "required": ["findings", "matched_requirements", "improvement_areas", "suggestions"],
+}
+
 CATEGORIES = ("qualification", "skill", "experience", "strength")
 # Cosine similarity between "experience with <requirement>" and a CV line for the line to count as
 # evidence. Calibrated on examples: related pairs scored 0.33+, unrelated ones up to about 0.22.
@@ -46,6 +61,23 @@ def cv_lines(text: str) -> list[str]:
     """Candidate evidence lines: real lines/sentences of the CV, long enough to mean something."""
     parts = re.split(r"\n|(?<=[.!?])\s+|\s[•|]\s", text or "")
     return list(dict.fromkeys(p.strip(" -•\t") for p in parts if 3 <= len(p.split()) <= 60))[:400]
+
+
+def supports(claim: str, evidence: str, term: str = "") -> bool:
+    """Whether a quoted CV line actually supports a claim, not merely exists in the CV.
+
+    The language model can pair a true quote with an unrelated claim (e.g. "caching experience"
+    backed by a Docker line). A claim is kept if its key term occurs in the line, or the embedding
+    model finds the claim and the line close in meaning. Without the embedding model only the term
+    check applies, and claims without a term are kept as before.
+    """
+    low = evidence.lower()
+    if term and term.lower() in low:
+        return True
+    sims = ml.similarity([claim], [evidence])
+    if sims is None:
+        return not term
+    return float(sims[0][0]) >= SEMANTIC_MATCH
 
 
 def role_fit(text: str, role: JobRole) -> dict:
@@ -152,7 +184,7 @@ def _ai_analysis(resume: Resume, role: JobRole, rules: dict) -> dict | None:
         "\"matched_requirements\": [{\"requirement\": copied from the requirement list, \"evidence\": exact CV quote}], "
         "\"improvement_areas\": [string], \"suggestions\": [string]}. "
         "Improvement areas and suggestions must be about how the CV presents itself, not about the person.",
-        f"Role: {role.role_name}\nRole description: {role.description}\nRequirement list: {'; '.join(required)}\n\nCV text:\n{cv_context}",
+        f"Role: {role.role_name}\nRole description: {role.description}\nRequirement list: {'; '.join(required)}\n\nCV text:\n{cv_context}", task="cv_analysis", schema=CV_SCHEMA,
     )
     if not payload:
         return None
@@ -163,7 +195,7 @@ def _ai_analysis(resume: Resume, role: JobRole, rules: dict) -> dict | None:
         evidence = str(item.get("evidence") or "")
         finding = str(item.get("text") or "").strip()[:240]
         category = item.get("category") if item.get("category") in CATEGORIES else "strength"
-        if finding and quote_in_text(evidence, text):
+        if finding and quote_in_text(evidence, text) and supports(finding, evidence):
             findings.append({"text": finding, "evidence": evidence.strip()[:300], "category": category})
     required_lookup = {r.lower(): r for r in required}
     ai_matched = set()
@@ -171,7 +203,8 @@ def _ai_analysis(resume: Resume, role: JobRole, rules: dict) -> dict | None:
         if not isinstance(item, dict):
             continue
         requirement = required_lookup.get(str(item.get("requirement") or "").strip().lower())
-        if requirement and quote_in_text(str(item.get("evidence") or ""), text):
+        evidence = str(item.get("evidence") or "")
+        if requirement and quote_in_text(evidence, text) and supports(f"experience with {requirement}", evidence, requirement):
             ai_matched.add(requirement)
     if not findings and not ai_matched:
         return None  # nothing survived validation: fall back rather than show unsupported output

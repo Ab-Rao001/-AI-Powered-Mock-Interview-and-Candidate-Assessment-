@@ -17,7 +17,7 @@ export default function ReportPage({ report, onBack, onDownload }) {
       <div>
         <div className="eyebrow">OVERALL PRACTICE SCORE{content.overall_band ? ` · ${content.overall_band.toUpperCase()}` : ''}</div>
         <div className={`report-score ${scoreColor(content.overall_score)}`}>{content.overall_score}<small>/100</small></div>
-        <p>{content.feedback || 'Review the individual criteria below to see where to focus next.'}</p>
+        {content.summary?.status === 'pending' && <p className="muted">A short written summary is being prepared by the local language model…</p>}{content.summary?.text && <p className="report-summary">{content.summary.text} <small className="muted">(written by {content.summary.model?.replace('ollama:', '')} from your scores)</small></p>}<p>{content.feedback || 'Review the individual criteria below to see where to focus next.'}</p>
         {method && <p className="method-note" role="note"><span className={`chip ${method.rules ? 'muted-chip' : ''}`}>{methodLabel(method)}</span> {method.label}</p>}
       </div>
       <div className="report-actions"><button className="button primary" onClick={onDownload}>Download PDF ↓</button><span>{fmtDate(content.completed_at)}</span>{content.answered != null && <span>{content.answered} answered{content.unanswered ? ` · ${content.unanswered} skipped` : ''}</span>}</div>

@@ -23,7 +23,7 @@ def models_on(monkeypatch):
     monkeypatch.setattr(embedder, "_failed", False)
     for module in (assessment, questions, topics, cv_analysis):
         if hasattr(module, "complete_json"):
-            monkeypatch.setattr(module, "complete_json", lambda *_: None)  # no LLM: the models alone
+            monkeypatch.setattr(module, "complete_json", lambda *_, **__: None)  # no LLM: the models alone
     if not all(ml.status()[k] for k in ("answer_scorer", "follow_up", "cv_classifier")):
         pytest.skip("trained artifacts missing")
 
@@ -138,3 +138,13 @@ def test_metrics_are_recorded_and_beat_the_baseline():
     assert uq["macro_f1"] > uq["majority_baseline"]["macro_f1"]
     cv = metrics["cv_classifier"]["test"]
     assert cv["accuracy"] > cv["majority_baseline"]["accuracy"]
+
+
+def test_llm_cv_claims_need_supporting_evidence():
+    """Observed with base Qwen3-4B: true quotes paired with unrelated claims. The check must reject those."""
+    api_line = "Built REST APIs in Python with FastAPI and Django for a logistics company."
+    docker_line = "Containerised services with Docker and deployed them to AWS."
+    assert not cv_analysis.supports("experience with authentication", api_line, "authentication")
+    assert not cv_analysis.supports("Has caching experience", docker_line)
+    assert cv_analysis.supports("Has testing experience", "Wrote unit and integration tests with pytest in GitHub Actions.")
+    assert cv_analysis.supports("experience with Python", api_line, "Python")

@@ -1,34 +1,108 @@
 """Interview completion: score answers, build the assessment, and assemble the saved report."""
 import json
-from concurrent.futures import ThreadPoolExecutor
+import logging
+import re
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import Lock
 from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
 
+from app.database import SessionLocal
 from app.models import AnswerScore, Interview, Notification, Report
 from app.services.assessment import RUBRIC, TIPS, answer_average, band, build_assessment, method_summary, score_answer
+from app.services.llm import complete_json, last_model, llm_available
 from app.services.reports_pdf import write_report_pdf
+
+logger = logging.getLogger(__name__)
 
 DISCLAIMER = (
     "This assessment is practice guidance based only on the answers you submitted. "
     "It is not a hiring decision or a measure of personality, honesty, or employability."
 )
 MAX_PARALLEL_SCORING = 4
+SUMMARY_SCHEMA = {"type": "object", "properties": {"summary": {"type": "string", "minLength": 80, "maxLength": 700}}, "required": ["summary"]}
+
+# Answers are scored in the background as soon as they are submitted, while the candidate works on
+# the next question: local LLM feedback takes ~20 s per answer on a CPU. Results are kept in memory,
+# keyed by the exact answer text, so an edited answer is re-scored; a restart just means scoring at
+# completion as before. One worker: Ollama processes one request at a time on a CPU anyway.
+_prescore_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="prescore")
+_prescored: dict[tuple[str, int], Future] = {}
+_prescored_lock = Lock()
+MAX_PRESCORED = 500
+
+
+def _snapshot(question) -> tuple[SimpleNamespace, SimpleNamespace]:
+    return (
+        SimpleNamespace(question_text=question.question_text, reference_points=question.reference_points),
+        SimpleNamespace(id=question.response.id, answer_text=question.response.answer_text,
+                        transcript_confidence=question.response.transcript_confidence),
+    )
+
+
+def prescore(question, interview_type: str) -> None:
+    """Start scoring one submitted answer in the background (no database access in the worker)."""
+    q, r = _snapshot(question)
+    key = (r.id, hash(r.answer_text))
+    with _prescored_lock:
+        if key in _prescored:
+            return
+        if len(_prescored) >= MAX_PRESCORED:
+            _prescored.pop(next(iter(_prescored)))
+        _prescored[key] = _prescore_pool.submit(score_answer, q, r, interview_type)
 
 
 def _score_all(interview: Interview) -> list[AnswerScore]:
-    """Score answers in parallel. Workers get plain snapshots, never ORM objects bound to the session."""
-    jobs = [
-        (
-            SimpleNamespace(question_text=q.question_text, reference_points=q.reference_points),
-            SimpleNamespace(id=q.response.id, answer_text=q.response.answer_text, transcript_confidence=q.response.transcript_confidence),
-        )
-        for q in interview.questions
-        if q.response and q.response.answer_text.strip()
-    ]
+    """Use background scores where ready (or running); score the rest in parallel. Workers get plain snapshots."""
+    jobs = [_snapshot(q) for q in interview.questions if q.response and q.response.answer_text.strip()]
+    pending = []
+    with _prescored_lock:
+        futures = [_prescored.pop((r.id, hash(r.answer_text)), None) for _, r in jobs]
     with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_SCORING, max(1, len(jobs)))) as pool:
-        return list(pool.map(lambda job: score_answer(job[0], job[1], interview.interview_type), jobs))
+        for (q, r), future in zip(jobs, futures):
+            pending.append(future or pool.submit(score_answer, q, r, interview.interview_type))
+        scores = []
+        for (q, r), future in zip(jobs, pending):
+            try:
+                scores.append(future.result())
+            except Exception:  # a failed background job: score again here
+                scores.append(score_answer(q, r, interview.interview_type))
+    return scores
+
+
+def _summary(content: dict) -> dict | None:
+    """A short narrative summary of the report (Gemma 3 locally). Only facts from the report are given to it."""
+    facts = {
+        "role": content["role"], "interview_type": content["interview_type"], "overall_score": content["overall_score"],
+        "band": content["overall_band"], "criteria": {d["criterion"]: d["score"] for d in content["details"]},
+        "topics": {t["topic"]: t["score"] for t in content["topics"]},
+        "answer_feedback": [a["comments"][:300] for a in content["answers"][:8]],
+    }
+    payload = complete_json(
+        "You write the summary paragraph of a mock-interview practice report. Use only the facts given. "
+        "In 3-4 sentences: the overall result, the strongest and weakest criteria or topics, and the single most useful next step. "
+        "Address the candidate as 'you'. Do not judge personality, confidence, honesty, or employability. Return JSON {\"summary\": string}.",
+        json.dumps(facts), task="summary", schema=SUMMARY_SCHEMA,
+    )
+    text = clean_summary(str((payload or {}).get("summary") or ""))
+    return {"text": text, "model": last_model("summary")} if len(text) > 40 else None
+
+
+def clean_summary(text: str, max_sentences: int = 4) -> str:
+    """Whole, distinct sentences only. Gemma sometimes "closes" its JSON string with a curly quote,
+    so the string runs on and repeats itself until the length cap: cut there and drop repeats."""
+    text = re.split(r"[”\"]\s*\}", text)[0]
+    sentences, seen = [], set()
+    for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+        if not sentence.endswith((".", "!", "?")):
+            continue  # cut off mid-sentence
+        key = re.sub(r"\W+", " ", sentence).strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            sentences.append(sentence.strip())
+    return " ".join(sentences[:max_sentences])
 
 
 def _recommendations(interview: Interview, details, topic_scores: dict[str, list[float]]) -> list[dict]:
@@ -120,6 +194,8 @@ def complete(db: Session, interview: Interview) -> Report:
         "rubric": [{"criterion": name, "description": desc} for name, (_, desc) in RUBRIC.items()],
         "disclaimer": DISCLAIMER,
     }
+    # The model-written summary is added in the background (add_summary_later): ~15-60 s on a CPU.
+    content["summary"] = {"status": "pending"} if llm_available("summary") else None
     report = Report(assessment_id=assessment.id, report_content=json.dumps(content))
     db.add(report)
     db.flush()
@@ -131,3 +207,33 @@ def complete(db: Session, interview: Interview) -> Report:
     interview.completed_at = completed_at
     db.add(Notification(user_id=interview.user_id, message=f"Report ready: {interview.role.role_name}.", link=f"/reports/{report.id}"))
     return report
+
+
+def add_summary_later(report_id: str) -> None:
+    """Queue the narrative summary for a saved report (call after the report is committed)."""
+    _prescore_pool.submit(_add_summary, report_id)
+
+
+def _add_summary(report_id: str) -> None:
+    db = SessionLocal()
+    try:
+        report = db.get(Report, report_id)
+        if not report:
+            return
+        content = json.loads(report.report_content)
+        summary = _summary(content)
+        db.refresh(report)  # the report may have changed while the model was writing
+        content = json.loads(report.report_content)
+        content["summary"] = summary  # None if the model failed: the report simply has no summary
+        report.report_content = json.dumps(content)
+        if summary:
+            try:
+                report.pdf_path = write_report_pdf(report.id, content)
+            except Exception:
+                report.pdf_path = ""  # regenerated on download
+        db.commit()
+    except Exception:
+        logger.exception("Report summary failed for %s", report_id)
+        db.rollback()
+    finally:
+        db.close()

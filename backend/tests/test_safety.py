@@ -133,10 +133,10 @@ def test_invalid_llm_scores_fall_back_to_local_rubric(monkeypatch, model_result)
         answer_text="React state stores values that change over time and triggers a render.",
         transcript_confidence=1.0,
     )
-    monkeypatch.setattr(assessment, "complete_json", lambda *_args: None)
+    monkeypatch.setattr(assessment, "complete_json", lambda *_args, **_kw: None)
     expected = assessment.score_answer(question, response, "Technical")
 
-    monkeypatch.setattr(assessment, "complete_json", lambda *_args: model_result)
+    monkeypatch.setattr(assessment, "complete_json", lambda *_args, **_kw: model_result)
     actual = assessment.score_answer(question, response, "Technical")
 
     assert (

@@ -20,6 +20,8 @@ os.environ.update(
         "GEMINI_API_KEY": "",
         # Trained models are exercised in test_ml.py; elsewhere tests cover the fallbacks deterministically.
         "ML_ENABLED": "false",
+        "OLLAMA_URL": "",
+        "WHISPER_ENABLED": "false",
         "SMTP_HOST": "",
         "SMTP_USER": "",
         "SMTP_PASSWORD": "",

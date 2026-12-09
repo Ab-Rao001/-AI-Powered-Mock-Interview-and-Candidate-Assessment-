@@ -31,6 +31,19 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.0-flash"
     llm_timeout_seconds: float = 30
+    # Local LLMs through Ollama (http://127.0.0.1:11434). Empty disables them.
+    ollama_url: str = "http://127.0.0.1:11434"
+    ollama_main_model: str = "qwen3:4b"     # CV analysis, questions, follow-ups, evaluation
+    ollama_light_model: str = "gemma3:4b"   # topic extraction, report summaries
+    ollama_timeout_seconds: float = 180     # CPU inference is slow
+    ollama_context: int = 6144
+    ollama_threads: int = 0                 # 0 = Ollama default; all cores is ~10% faster on hybrid CPUs
+    # Who scores answers: "model" (trained classifier, measured accuracy; LLM writes the feedback)
+    # or "llm" (Qwen3 scores all six criteria; use once the fine-tuned evaluator beats the classifier).
+    answer_scorer: str = "model"
+    # Speech recognition (faster-whisper, runs locally)
+    whisper_model: str = "small"
+    whisper_enabled: bool = True
     # Optional live web search for role research. Off unless a key is configured.
     tavily_api_key: str = ""
     # Local trained models (app/ml). The embedding model is fetched once into ml_cache_dir.

@@ -40,7 +40,7 @@ def test_select_context_returns_only_relevant_parts_of_long_documents():
 # ---- CV analysis ---------------------------------------------------------------------------
 
 def test_cv_analysis_discards_invented_evidence(monkeypatch):
-    monkeypatch.setattr(cv_analysis, "complete_json", lambda *_: {
+    monkeypatch.setattr(cv_analysis, "complete_json", lambda *_, **__: {
         "findings": [
             {"text": "Real internship", "evidence": "Backend developer intern at Arbisoft", "category": "experience"},
             {"text": "Invented degree", "evidence": "MS Artificial Intelligence from Stanford", "category": "qualification"},
@@ -63,7 +63,7 @@ def test_cv_analysis_discards_invented_evidence(monkeypatch):
 
 
 def test_cv_analysis_falls_back_to_rules_when_nothing_validates(monkeypatch):
-    monkeypatch.setattr(cv_analysis, "complete_json", lambda *_: {"findings": [{"text": "x", "evidence": "never written in the CV at all"}]})
+    monkeypatch.setattr(cv_analysis, "complete_json", lambda *_, **__: {"findings": [{"text": "x", "evidence": "never written in the CV at all"}]})
     result = cv_analysis.analyze(resume(), role())
     assert result["method"] == "rules"
     assert 0 < result["match_score"] <= 100
@@ -73,7 +73,7 @@ def test_cv_analysis_falls_back_to_rules_when_nothing_validates(monkeypatch):
 
 def test_topic_extraction_keeps_only_topics_found_in_the_material(monkeypatch):
     text = "DATABASE SYSTEMS:\nNormalization and indexing.\nNETWORKS:\nTCP handshake and routing."
-    monkeypatch.setattr(topics, "complete_json", lambda *_: {"subjects": [
+    monkeypatch.setattr(topics, "complete_json", lambda *_, **__: {"subjects": [
         {"subject": "Databases", "topics": ["Normalization", "Quantum databases"]},
         {"subject": "Networks", "topics": ["TCP handshake"]},
     ]})
@@ -84,7 +84,7 @@ def test_topic_extraction_keeps_only_topics_found_in_the_material(monkeypatch):
 
 
 def test_topic_extraction_without_llm_uses_headings(monkeypatch):
-    monkeypatch.setattr(topics, "complete_json", lambda *_: None)
+    monkeypatch.setattr(topics, "complete_json", lambda *_, **__: None)
     _, flat, method = topics.extract_subjects("DATABASE SYSTEMS:\nNormalization.\nNETWORKS:\nRouting.", "Notes")
     assert method == "rules" and "DATABASE SYSTEMS" in flat
 
@@ -104,7 +104,7 @@ SYLLABUS = SimpleNamespace(title="DB notes", extracted_text="INDEXING:\nA B-tree
 
 
 def test_llm_questions_resolve_citations_server_side_and_drop_duplicates(monkeypatch):
-    monkeypatch.setattr(questions, "complete_json", lambda *_: {"questions": [
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: {"questions": [
         {"question": "How does a B-tree index speed up range lookups?", "topic": "Indexing", "difficulty": "Hard", "cites": ["M1"]},
         {"question": "How does a B-tree index speed up range lookups in practice?", "topic": "Indexing", "cites": ["M1"]},
         {"question": "When would an index slow down writes in PostgreSQL?", "topic": "Indexes", "cites": ["S1", "S9"],
@@ -123,7 +123,7 @@ def test_llm_questions_resolve_citations_server_side_and_drop_duplicates(monkeyp
 
 
 def test_syllabus_only_questions_must_cite_the_material(monkeypatch):
-    monkeypatch.setattr(questions, "complete_json", lambda *_: {"questions": [
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: {"questions": [
         {"question": "Explain the CAP theorem in distributed systems.", "cites": []},
     ]})
     built = questions.build_questions(interview(question_source="syllabus"), role(), None, SYLLABUS, [])
@@ -133,9 +133,9 @@ def test_syllabus_only_questions_must_cite_the_material(monkeypatch):
 
 def test_follow_up_respects_model_decision_not_to_ask(monkeypatch):
     q = SimpleNamespace(question_text="Explain indexing", reference_points="")
-    monkeypatch.setattr(questions, "complete_json", lambda *_: {"follow_up": None})
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: {"follow_up": None})
     assert questions.follow_up(q, "short answer", "Technical") is None
-    monkeypatch.setattr(questions, "complete_json", lambda *_: None)
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: None)
     assert questions.follow_up(q, "short answer", "Technical"), "rule-based follow-up when no LLM"
 
 

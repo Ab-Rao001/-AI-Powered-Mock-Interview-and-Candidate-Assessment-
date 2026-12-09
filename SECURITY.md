@@ -36,6 +36,9 @@ The screenshot is treated as a checklist reference. Controls below describe this
 | Document access | Original CV download is owner-checked; stored paths are never returned to the client. |
 | Input validation | Profile text lengths, experience level, target role, interview category, coding language, question source, topics, and future schedule times are validated server-side. |
 | Model files | Trained models in `backend/app/ml/artifacts` are joblib files, which can execute code when loaded. They are produced by `backend/ml/train_models.py`; never replace them with files from an untrusted source. Models run locally, so CV and answer text is not sent to a third party unless an LLM key is configured. |
+| Local language models | Ollama is reached at `OLLAMA_URL` (default `127.0.0.1:11434`, not exposed beyond the machine), so CV, answer and report text stays on the server. Do not expose Ollama's port: it has no authentication. LLM output keeps the same validation as above, and claims about a CV must be supported by the quoted line. Fine-tuned GGUF files should only come from your own training run. |
+| Voice answers | Recording requires the user's audio consent and a voice-mode interview the user owns; uploads are capped at 15 MB, decoded in memory by Whisper on the server and never written to disk or the database. Only the transcript and timing figures (pauses, speaking time) are kept. |
+| Background scoring | Answers are scored in a worker thread from plain snapshots (no database session), keyed by answer id and text, so an edited answer is scored again and one user's work cannot be reused for another. |
 | CSP | Google Fonts hosts are allowed explicitly for styles and fonts; nothing else was widened. |
 
 ## Production release checklist

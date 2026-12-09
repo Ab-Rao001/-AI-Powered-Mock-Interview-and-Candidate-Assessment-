@@ -76,3 +76,7 @@ From the `backend` folder, with the virtual environment active:
 Set `ML_ENABLED=false` to switch all local models off (the test suite does this except in `test_ml.py`).
 
 **Security:** the `.joblib` files are loaded with joblib, which can execute code. Only use files produced by this training script.
+
+## Local language models and fine-tuning
+
+The trained models in this folder run alongside two local language models served by Ollama: Qwen3-4B (CV analysis, questions, follow-ups, answer feedback) and Gemma 3 4B (topic grouping, report summaries), plus Whisper small for speech recognition. The QLoRA fine-tuning pipeline for Qwen3-4B (datasets built from the app's own prompts, Colab/Kaggle notebooks, evaluation against the classifiers above, GGUF export) is in [finetune/README.md](finetune/README.md).

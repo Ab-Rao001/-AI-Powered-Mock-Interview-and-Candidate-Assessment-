@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
@@ -21,7 +22,7 @@ from app.models import (
     Syllabus,
     User,
 )
-from app.services import reports
+from app.services import reports, transcription
 from app.services.documents import dumps, loads
 from app.services.questions import build_questions, follow_up
 from app.services.reports_pdf import write_report_pdf
@@ -51,6 +52,9 @@ class AnswerIn(BaseModel):
     answer_mode: str = "text"
     duration_seconds: int = Field(default=0, ge=0, le=7200)
     transcript_confidence: float = Field(default=1.0, ge=0, le=1)
+    # From /transcribe (Whisper): silences between words and the measured speaking time.
+    pauses: list[float] | None = Field(default=None, max_length=200)
+    speaking_seconds: float = Field(default=0, ge=0, le=7200)
 
 
 class DeliveryIn(BaseModel):
@@ -364,7 +368,8 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
         db.add(response)
         db.flush()
     if body.answer_mode in {"voice", "video"} or body.duration_seconds:
-        stats = analyze_speech(text, body.duration_seconds)
+        pauses = [p for p in body.pauses if 0 <= p <= 600] if body.pauses is not None else None
+        stats = analyze_speech(text, body.duration_seconds, pauses, body.speaking_seconds)
         db.add(SpeechAnalysis(response_id=response.id, **stats))
     follow = None
     existing_follow = [q for q in row.questions if q.parent_question_id == question.id]
@@ -386,7 +391,32 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
             db.flush()
             follow = _question_out(follow_q)
     db.commit()
+    reports.prescore(question, row.interview_type)  # scored while the candidate answers the next question
     return {"response_id": response.id, "follow_up": follow}
+
+
+@router.post("/{interview_id}/transcribe")
+async def transcribe_answer(interview_id: str, audio: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Transcribe a recorded answer with Whisper. The audio is processed in memory and not stored."""
+    row = _owned(db, interview_id, user)
+    if row.answer_mode != "voice":
+        raise HTTPException(400, "This interview uses typed answers")
+    if not user.consent_audio:
+        raise HTTPException(403, "Allow voice input in Settings before using voice transcription")
+    data = await audio.read(transcription.MAX_AUDIO_BYTES + 1)
+    if not data:
+        raise HTTPException(400, "The recording is empty")
+    if len(data) > transcription.MAX_AUDIO_BYTES:
+        raise HTTPException(413, "The recording is too long; keep answers under about 10 minutes")
+    try:
+        result = await run_in_threadpool(transcription.transcribe, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if result is None:
+        raise HTTPException(503, "Speech recognition is not available on this server; type your answer instead")
+    if not result["text"]:
+        raise HTTPException(422, "No speech was detected in the recording")
+    return result
 
 
 @router.post("/{interview_id}/delivery")
@@ -408,6 +438,8 @@ def complete_interview(interview_id: str, user: User = Depends(get_current_user)
         raise HTTPException(400, "Submit at least one answer before finishing")
     report = reports.complete(db, row)
     db.commit()
+    if loads(report.report_content, {}).get("summary"):
+        reports.add_summary_later(report.id)
     return {"report_id": report.id, "interview_id": row.id, "overall_score": report.assessment.overall_score}
 
 

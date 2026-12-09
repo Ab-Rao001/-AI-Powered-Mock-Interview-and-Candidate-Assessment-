@@ -53,6 +53,10 @@ def write_report_pdf(report_id: str, payload: dict) -> str:
     if payload.get("scoring_method"):
         w.line(payload["scoring_method"].get("label", ""), size=9)
     w.heading("Summary")
+    summary = payload.get("summary") or {}
+    if summary.get("text"):
+        w.line(summary["text"])
+        w.line(f"Summary written by the local language model ({summary.get('model', '').removeprefix('ollama:')}) from the scores below.", size=8)
     w.line(payload.get("feedback", ""))
     w.heading("Criterion scores")
     for detail in payload.get("details", []):

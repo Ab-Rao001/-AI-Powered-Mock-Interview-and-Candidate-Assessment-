@@ -1,0 +1,96 @@
+# Fine-tuning the local language model (Qwen3-4B)
+
+The app runs two local language models through [Ollama](https://ollama.com) on the CPU:
+
+| Task (`app/services/llm.py`) | Model | How it is adapted |
+| --- | --- | --- |
+| CV analysis, interview questions, government questions (with research sources as RAG), follow-up questions, answer evaluation and feedback | **Qwen3-4B** (`OLLAMA_MAIN_MODEL`) | QLoRA fine-tune with this folder |
+| Study-material topic grouping, report summaries | **Gemma 3 4B** (`OLLAMA_LIGHT_MODEL`) | Not fine-tuned (see "Gemma" below) |
+| Current role research | Qwen3-4B | RAG over live/curated sources, no fine-tuning |
+| Speech recognition | Whisper small (faster-whisper) | Separate model, not fine-tuned |
+
+Qwen3-8B was the first choice, but on this project's target hardware (no NVIDIA GPU, 12 GB RAM) the
+4B model already takes 20-60 s per call, so 4B is fine-tuned instead. The pipeline below works for
+8B unchanged (change `BASE` in notebook 2), if a GPU server is available.
+
+## Pipeline
+
+Fine-tuning needs a GPU, so steps 2 and 3 run on a free Colab or Kaggle T4. Steps 1 and 4 run on your PC.
+
+```
+1. PC      python ml/finetune/build_datasets.py requests       prompts captured from the app's own code
+2. Colab   notebooks/1_teacher_drafts.ipynb                     Qwen3-14B drafts answers (~1-2 h)
+3a. PC     python ml/finetune/build_datasets.py assemble        the app's validators filter the drafts
+3b. Colab  notebooks/2_finetune_qwen3.ipynb                     QLoRA, evaluation, GGUF export (~1-2 h)
+4. PC      python ml/finetune/install_ollama_model.py <gguf>    ollama create interviewai-qwen3-4b
+```
+
+Then set `OLLAMA_MAIN_MODEL=interviewai-qwen3-4b` in `backend/.env` and restart the API. To undo, set it back to `qwen3:4b`.
+
+All commands run from `backend/` with the virtual environment's Python. Step 1 needs the datasets in
+`ml/data/` (see `../README.md`) and `ML_ENABLED=true`. Generated files go to `ml/finetune/data/` (git-ignored).
+If notebooks/*.py are edited, regenerate the .ipynb files with `python ml/finetune/to_ipynb.py`.
+
+## Where the training targets come from
+
+The prompts are captured from the real service functions (with `complete_json` replaced by a
+recorder), so the model is trained on exactly what the app sends. Targets:
+
+| Task | Examples | Target source |
+| --- | --- | --- |
+| `evaluation` (score all six criteria) | ~1,300 | **Scores from SciEntsBank's human labels**, via the app's own label-to-rubric mapping (`assessment.model_scores`); comments written by the teacher, told the human label so they agree with it |
+| `feedback` (wording when the trained classifier scored) | ~1,300 | Teacher comments, as above |
+| `follow_up` | ~1,200 | Whether a follow-up is needed: **SciEntsBank label** (correct answers get `null`); the wording: teacher |
+| `questions`, `government_questions` | ~240 | Teacher drafts kept only if every question passes the app's checks (length, duplicates, citations to real `[S#]` labels) |
+| `cv_analysis` | ~300 | Teacher drafts on ResumeAtlas CVs; a finding or matched requirement is kept only if its evidence is a verbatim CV quote that the embedding check says actually supports the claim |
+
+Every example is tagged with its `source` (`scientsbank-label`, `scientsbank-label+teacher`, `teacher`).
+Teacher-written text is generated data, not human-written; the report and this card say so.
+
+Not covered: syllabus-only question generation (no public dataset of syllabus excerpts with
+questions), and ResumeAtlas CVs are lower-cased without punctuation, unlike real uploads.
+
+## Evaluation
+
+`build_datasets.py requests` also writes held-out sets from SciEntsBank's *unseen questions* split
+(never used for training) and scores the app's existing trained models on them (`baselines.json`):
+
+| Held-out measure | Trained classifier (current default) |
+| --- | --- |
+| Answer verdict (correct / partial / wrong), macro-F1, 240 answers | 0.443 |
+| Content-criteria score error (mean absolute, 0-100) | 18.4 |
+| Follow-up needed? accuracy, 200 answers | 0.700 |
+
+Base Qwen3-4B, measured on this laptop through Ollama exactly as the app calls it
+(`evaluate_ollama.py --limit 20`; 20 rows is a small sample, so treat it as indicative):
+
+| Same 20 + 20 held-out rows | Base Qwen3-4B | Trained models |
+| --- | --- | --- |
+| Content-criteria score error (MAE) | 36.5 | 20.9 |
+| Answer verdict macro-F1 | 0.303 | 0.270 |
+| Follow-up needed? accuracy | 0.60 | 0.75 |
+| Time per call (CPU) | 15.8 s | under 0.1 s |
+
+The base model's scores are far less calibrated than the classifier's, which is why `ANSWER_SCORER`
+defaults to `model`. The fine-tune trains Qwen on the human-label-derived scores to close that gap.
+
+Notebook 2 measures base Qwen3-4B and the fine-tuned model on the same rows and writes `results.json`
+with a recommendation. `ANSWER_SCORER=llm` should be set only if the fine-tuned model beats the
+classifier; otherwise the classifier keeps scoring and the fine-tuned model writes the feedback.
+On the PC, `python ml/finetune/evaluate_ollama.py --model <name> --limit 40` repeats the check through
+Ollama exactly as the app calls it (JSON schema, sampling), for the base and the fine-tuned model.
+
+## Gemma 3 4B
+
+Topic grouping runs only when a document has no subject headings; its output is filtered to topics
+that occur in the document. Report summaries receive only the report's own figures. Both worked
+acceptably with the base model in testing, so they are not fine-tuned ("fine-tune if necessary",
+"optional"). The notebook can fine-tune Gemma with `BASE = "unsloth/gemma-3-4b-it"`, but the response
+markers in `train_on_responses_only` must then be changed to Gemma's
+(`<start_of_turn>user\n` / `<start_of_turn>model\n`) and the data limited to the `topics`/`summary` tasks.
+
+## Limits
+
+- The notebooks were written for Colab/Kaggle T4 GPUs and have not been run as part of this repository's tests; library updates (vLLM, Unsloth, TRL) can change their APIs. Each step saves progress so a failed cell can be fixed and re-run.
+- The teacher (Qwen3-14B) can be wrong. Validation removes unsupported CV claims and malformed questions, not subtle inaccuracies; read a sample of `train.jsonl` before training.
+- SciEntsBank is school-science answers, not interview answers; held-out scores measure grading skill on short answers, not interview performance.

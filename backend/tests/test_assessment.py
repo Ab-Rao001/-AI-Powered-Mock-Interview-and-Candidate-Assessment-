@@ -37,7 +37,7 @@ def r(answer):
 
 
 def test_ai_scores_use_all_six_criteria(monkeypatch):
-    monkeypatch.setattr(assessment, "complete_json", lambda *_: AI_SCORES)
+    monkeypatch.setattr(assessment, "complete_json", lambda *_, **__: AI_SCORES)
     score = assessment.score_answer(q(), r("Indexes speed up lookups using a B-tree."), "Technical")
     assert score.method == "ai"
     assert (score.subject_knowledge, score.clarity) == (72, 85)
@@ -50,7 +50,7 @@ def test_ai_scores_use_all_six_criteria(monkeypatch):
     None,
 ])
 def test_invalid_or_missing_ai_scores_are_labelled_as_rules(monkeypatch, payload):
-    monkeypatch.setattr(assessment, "complete_json", lambda *_: payload)
+    monkeypatch.setattr(assessment, "complete_json", lambda *_, **__: payload)
     score = assessment.score_answer(q(), r("Indexes speed up lookups using a B-tree structure, for example on user ids."), "Technical")
     assert score.method == "rules"
     for field, _ in assessment.RUBRIC.values():
@@ -67,8 +67,8 @@ def test_method_summary_never_presents_rules_as_ai():
 
 
 def test_completed_interview_report_and_progress(monkeypatch):
-    monkeypatch.setattr(questions, "complete_json", lambda *_: None)  # bank questions, rule follow-ups
-    monkeypatch.setattr(assessment, "complete_json", lambda *_: AI_SCORES)
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: None)  # bank questions, rule follow-ups
+    monkeypatch.setattr(assessment, "complete_json", lambda *_, **__: AI_SCORES)
     h = headers("rubric@example.com")
     role = next(x for x in client.get("/api/roles", headers=h).json() if x["role_name"] == "Database Administrator")
     created = client.post("/api/interviews", headers=h, json={

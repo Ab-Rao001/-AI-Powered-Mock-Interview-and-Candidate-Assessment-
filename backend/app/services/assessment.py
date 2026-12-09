@@ -20,8 +20,19 @@ import re
 
 from app.ml import models as ml
 from app.models import AnswerScore, Assessment, AssessmentDetail, Interview
-from app.services.llm import complete_json
+from app.config import settings
+from app.services.llm import complete_json, llm_available
 from app.services.retrieval import tokens
+
+FEEDBACK_SCHEMA = {"type": "object", "properties": {"comments": {"type": "string"}, "rewrite": {"type": "string"}},
+                   "required": ["comments", "rewrite"]}
+EVALUATION_SCHEMA = {
+    "type": "object",
+    "properties": {**{f: {"type": "number", "minimum": 0, "maximum": 100} for f in
+                      ("relevance", "accuracy", "completeness", "subject_knowledge", "clarity", "communication")},
+                   "comments": {"type": "string"}, "rewrite": {"type": "string"}},
+    "required": ["relevance", "accuracy", "completeness", "subject_knowledge", "clarity", "communication", "comments", "rewrite"],
+}
 
 # criterion -> (score field, what is assessed)
 RUBRIC = {
@@ -132,7 +143,8 @@ def score_answer(question, response, category: str) -> AnswerScore:
     comment = _rule_comment(scores, bool(reference))
     rewrite = "Open with a one-sentence answer, then one example, then the result."
     method = "rules"
-    probs = ml.answer_label_probabilities(question.question_text, reference, answer) if reference else None
+    use_model = settings.answer_scorer != "llm" or not llm_available("evaluation")
+    probs = ml.answer_label_probabilities(question.question_text, reference, answer) if reference and use_model else None
     if probs:
         scores = model_scores(probs, rules)
         comment = _model_comment(probs, ml.missing_points(reference, answer))
@@ -146,7 +158,7 @@ def score_answer(question, response, category: str) -> AnswerScore:
             "model; do not change or restate them. Judge only the answer text, never personality, emotion, or employability. "
             "Return JSON {\"comments\": 2-3 sentences of feedback, \"rewrite\": a short model outline of a stronger answer}.",
             f"Category: {category}\nQuestion: {question.question_text}\nKey points: {reference}\nAnswer: {answer[:2500]}\n"
-            f"Model assessment: {comment}",
+            f"Model assessment: {comment}", task="feedback", schema=FEEDBACK_SCHEMA,
         )
         if isinstance(llm, dict):
             comment = str(llm.get("comments") or comment)[:800]
@@ -160,7 +172,7 @@ def score_answer(question, response, category: str) -> AnswerScore:
         "Return JSON {\"relevance\", \"accuracy\", \"completeness\", \"subject_knowledge\", \"clarity\", \"communication\" "
         "(numbers), \"comments\" (2-3 sentences of feedback), \"rewrite\" (a short model outline of a stronger answer)}.",
         f"Category: {category}\nQuestion: {question.question_text}\nKey points: {question.reference_points or '(not provided)'}\n"
-        f"Answer: {answer[:2500]}",
+        f"Answer: {answer[:2500]}", task="evaluation", schema=EVALUATION_SCHEMA,
     )
     if isinstance(llm, dict):
         try:

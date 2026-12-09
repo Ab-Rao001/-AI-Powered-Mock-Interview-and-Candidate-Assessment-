@@ -167,8 +167,16 @@ function ReportRoute({ onBack, onError }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let active = true
-    request(`/interviews/reports/${id}`).then(row => { if (active) setReport(row) }).catch(e => { if (active) { setFailed(true); onError(e.message) } })
-    return () => { active = false }
+    let timer
+    let tries = 0
+    // The model-written summary is added a little after the report is saved: re-check for up to ~2 minutes.
+    const load = () => request(`/interviews/reports/${id}`).then(row => {
+      if (!active) return
+      setReport(row)
+      if (row.summary?.status === 'pending' && tries++ < 12) timer = setTimeout(load, 10000)
+    }).catch(e => { if (active && !tries) { setFailed(true); onError(e.message) } })
+    load()
+    return () => { active = false; clearTimeout(timer) }
   }, [id, onError])
   if (failed) return <div className="panel"><Empty title="Report not available" text="It may have been removed, or the link is incorrect."/></div>
   if (!report || report.id !== id) return <div className="loading-card">Loading report…</div>

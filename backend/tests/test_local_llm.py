@@ -1,0 +1,166 @@
+"""Local LLM (Ollama) client, Whisper endpoint, background pre-scoring and report summaries.
+
+Ollama and Whisper are replaced with stubs, so these tests run without the models installed.
+"""
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.config import settings
+from app.database import Base, SessionLocal, engine
+from app.services import assessment, llm, questions, reports, transcription
+from app.services.seed import seed_roles
+from app.services.speech import analyze_speech
+
+client = TestClient(main.app)
+
+
+def setup_module():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    seed_roles(db)
+    db.close()
+
+
+def headers(email):
+    reg = client.post("/api/auth/register", json={"full_name": "Voice Tester", "email": email, "password": "password123"})
+    token = client.post("/api/auth/verify-email", json={"token": reg.json()["verification_token"]}).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+class FakeOllama:
+    """Records requests; replies from a queue of (status, content)."""
+
+    def __init__(self, *replies):
+        self.replies, self.requests = list(replies), []
+
+    def post(self, url, json=None, **_):
+        self.requests.append(json)
+        status, content = self.replies.pop(0)
+        return httpx.Response(status, json={"message": {"content": content}} if status == 200 else {"error": "token repeat limit reached"},
+                              request=httpx.Request("POST", url))
+
+
+@pytest.fixture
+def ollama(monkeypatch):
+    monkeypatch.setattr(settings, "ollama_url", "http://ollama.test")
+    monkeypatch.setattr(llm, "_ollama_ready", lambda model: True)
+
+    def install(*replies):
+        fake = FakeOllama(*replies)
+        monkeypatch.setattr(llm.httpx, "post", fake.post)
+        return fake
+    return install
+
+
+def test_tasks_are_routed_to_their_assigned_models(ollama):
+    fake = ollama((200, '{"a": 1}'), (200, '{"b": 2}'))
+    assert llm.complete_json("s", "u", task="cv_analysis") == {"a": 1}
+    assert llm.complete_json("s", "u", task="summary") == {"b": 2}
+    assert [r["model"] for r in fake.requests] == [settings.ollama_main_model, settings.ollama_light_model]
+    assert fake.requests[0]["think"] is False and fake.requests[0]["format"] == "json"
+    assert llm.last_model("summary") == f"ollama:{settings.ollama_light_model}"
+
+
+def test_schema_is_sent_and_loops_are_retried_unconstrained(ollama):
+    schema = {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]}
+    fake = ollama((500, ""), (200, 'Sure! Here it is: {"x": "ok"} Hope that helps.'))
+    assert llm.complete_json("s", "u", task="questions", schema=schema) == {"x": "ok"}
+    assert fake.requests[0]["format"] == schema
+    assert "format" not in fake.requests[1], "the retry runs without constrained decoding"
+
+
+def test_unusable_reply_returns_none_so_callers_fall_back(ollama):
+    ollama((200, "I cannot help with that."))
+    assert llm.complete_json("s", "u", task="questions") is None
+
+
+def test_ollama_down_falls_back_to_nothing_quickly(monkeypatch):
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:9")  # nothing listens here
+    monkeypatch.setattr(llm, "_ollama_checked_at", 0.0)
+    assert llm.provider_for("questions") is None
+    assert llm.complete_json("s", "u", task="questions") is None
+
+
+def test_government_interviews_use_their_own_task(monkeypatch):
+    seen = []
+    monkeypatch.setattr(questions, "complete_json", lambda *a, **k: seen.append(k["task"]))
+    role = SimpleNamespace(role_name="FPSC", category="Government", requirements="", description="")
+    interview = SimpleNamespace(interview_type="Pakistan Affairs", difficulty="Intermediate", question_source="role")
+    questions._from_llm(role, interview, None, None, [], [], 5)
+    assert seen == ["government_questions"]
+
+
+def test_speech_pauses_from_recording():
+    stats = analyze_speech("I would first check the indexes. Then the query plan.", 20, pauses=[0.8, 2.6, 3.1], speaking_seconds=6)
+    assert stats["words_per_minute"] == 100.0  # 10 words over 6 measured seconds, not the 20 s timer
+    assert "2 long pause(s)" in stats["pause_observations"] and "3.1" in stats["pause_observations"]
+    assert "needs an audio recording" in analyze_speech("Short answer here.", 10)["pause_observations"]
+
+
+def _voice_interview(h):
+    role = next(x for x in client.get("/api/roles", headers=h).json() if x["role_name"] == "Software Engineer")
+    created = client.post("/api/interviews", headers=h, json={"job_role_id": role["id"], "interview_type": "Technical",
+                                                                "duration_minutes": 15, "answer_mode": "voice", "question_source": "bank"})
+    return created
+
+
+def test_transcribe_endpoint_requires_consent_and_never_stores_audio(monkeypatch):
+    h = headers("voice@example.com")
+    client.patch("/api/profile", headers=h, json={"consent_audio": True})
+    created = _voice_interview(h)
+    assert created.status_code == 200, created.text
+    interview_id = created.json()["id"]
+    monkeypatch.setattr(transcription, "transcribe", lambda audio: {
+        "text": "Indexes speed up reads.", "duration_seconds": 3.0, "speaking_seconds": 2.5, "pauses": [2.2],
+        "long_pauses": 1, "confidence": 0.9, "model": "whisper-small"})
+    ok = client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"fake-audio", "audio/webm")})
+    assert ok.status_code == 200 and ok.json()["text"] == "Indexes speed up reads."
+    assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"", "audio/webm")}).status_code == 400
+
+    monkeypatch.setattr(transcription, "transcribe", lambda audio: None)
+    assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"x", "audio/webm")}).status_code == 503
+
+    other = headers("voice-other@example.com")
+    assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=other, files={"audio": ("a.webm", b"x", "audio/webm")}).status_code == 404
+    client.patch("/api/profile", headers=h, json={"consent_audio": False})
+    assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"x", "audio/webm")}).status_code == 403
+
+
+def test_answers_are_prescored_and_report_gets_a_summary(monkeypatch):
+    calls = []
+
+    def fake_score(question, response, category):
+        calls.append(response.answer_text)
+        return assessment._score_row(response, {f: 70.0 for f, _ in assessment.RUBRIC.values()}, "model", "Good.", "Outline.", False)
+    monkeypatch.setattr(reports, "score_answer", fake_score)
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: None)
+    monkeypatch.setattr(reports, "complete_json", lambda *_, **k: {"summary": "You scored 70 overall. Relevance was steady; next, add one concrete example per answer."} if k.get("task") == "summary" else None)
+    monkeypatch.setattr(reports, "last_model", lambda task: "ollama:gemma3:4b")
+    monkeypatch.setattr(reports, "llm_available", lambda task: True)
+    h = headers("prescore@example.com")
+    role = next(x for x in client.get("/api/roles", headers=h).json() if x["role_name"] == "Software Engineer")
+    interview = client.post("/api/interviews", headers=h, json={"job_role_id": role["id"], "interview_type": "Technical",
+                                                                  "duration_minutes": 15, "answer_mode": "text", "question_source": "bank"}).json()
+    q = interview["questions"][0]
+    answer = "An index is a B-tree that speeds up lookups at the cost of slower writes, so I add them for frequent filters."
+    client.post(f"/api/interviews/{interview['id']}/answers", headers=h, json={"question_id": q["id"], "answer_text": answer})
+    reports._prescore_pool.submit(lambda: None).result()  # wait for the background worker
+    assert calls == [answer]
+    done = client.post(f"/api/interviews/{interview['id']}/complete", headers=h).json()
+    assert calls == [answer], "completion reused the background score instead of scoring again"
+    reports._prescore_pool.submit(lambda: None).result()  # the summary is written after completion
+    report = client.get(f"/api/interviews/reports/{done['report_id']}", headers=h).json()
+    assert report["summary"]["text"].startswith("You scored 70") and report["summary"]["model"] == "ollama:gemma3:4b"
+
+
+def test_summary_cleanup_handles_runaway_model_output():
+    # Observed with Gemma 3 4B: a curly quote "closes" the JSON string, then the text repeats until cut off.
+    raw = ("You scored 48.1 overall. Clarity was your strongest area. Next, revise authentication.”} 1} "
+           "You scored 48.1 overall. Clarity was your strongest area. Next, rev")
+    assert reports.clean_summary(raw) == "You scored 48.1 overall. Clarity was your strongest area. Next, revise authentication."
+    assert reports.clean_summary("One. One. Two. Three. Four. Five.") == "One. Two. Three. Four."

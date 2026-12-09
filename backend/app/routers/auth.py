@@ -71,6 +71,7 @@ def _public_user(user: User) -> dict:
         "full_name": user.full_name,
         "email": user.email,
         "email_verified": user.email_verified,
+        "is_admin": user.is_admin,
         "education": user.education,
         "field_of_study": user.field_of_study,
         "experience_level": user.experience_level,
@@ -163,6 +164,8 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(401, "Email or password is incorrect")
     if not user.email_verified:
         raise HTTPException(403, "Verify your email before signing in")
+    if user.disabled:
+        raise HTTPException(403, "This account has been disabled. Contact support.")
     user.failed_attempts = 0
     user.locked_until = None
     db.commit()

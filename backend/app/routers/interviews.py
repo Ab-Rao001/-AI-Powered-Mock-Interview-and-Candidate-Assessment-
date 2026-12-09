@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -22,7 +22,7 @@ from app.models import (
     Syllabus,
     User,
 )
-from app.services import reports, transcription
+from app.services import progress, reports, transcription
 from app.services.documents import dumps, loads
 from app.services.questions import build_questions, follow_up
 from app.services.reports_pdf import write_report_pdf
@@ -190,9 +190,16 @@ def list_interviews(
 
 
 @router.post("")
-def create_interview(body: InterviewIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_interview(body: InterviewIn, user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                     progress_id: str | None = Header(None, alias="X-Progress-Id")):
+    with progress.track(progress_id, user.id):
+        return _create_interview(body, user, db)
+
+
+def _create_interview(body: InterviewIn, user: User, db: Session):
+    progress.step("Checking your choices")
     role = db.get(JobRole, body.job_role_id)
-    if not role:
+    if not role or not role.active:
         raise HTTPException(400, "Select a valid job role")
     if body.interview_type not in {
         "Technical",
@@ -259,6 +266,7 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
     if body.question_source in {"role", "mixed"} and (not sources or is_stale):
         from app.services.research import collect_sources
 
+        progress.step("Researching the role (Wikipedia and curated sources)")
         for old in sources:
             db.delete(old)
         sources = collect_sources(role, user.id)
@@ -287,6 +295,7 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
     questions = build_questions(interview, role, resume, syllabus, sources)
     if not questions:
         raise HTTPException(503, "Questions could not be generated. Try again.")
+    progress.step("Saving your interview")
     for question in questions:
         db.add(question)
     if not body.start_now:
@@ -299,6 +308,61 @@ def create_interview(body: InterviewIn, user: User = Depends(get_current_user), 
         )
     db.commit()
     db.refresh(interview)
+    return _interview_out(_owned(db, interview.id, user), include_questions=True)
+
+
+class RetryIn(BaseModel):
+    question_ids: list[str] = Field(default_factory=list, max_length=8)
+    answer_mode: str = "text"
+
+
+@router.post("/retry")
+def retry_questions(body: RetryIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Start a short session that repeats earlier questions: the chosen ones, or the top of the practice plan's queue."""
+    from app.services.practice_plan import retry_queue
+
+    if body.answer_mode not in {"text", "voice"}:
+        raise HTTPException(400, "Unknown answer format")
+    if body.answer_mode == "voice" and not user.consent_audio:
+        raise HTTPException(400, "Allow voice input in Settings before a voice interview")
+    wanted = body.question_ids or [item["question_id"] for item in retry_queue(db, user, limit=5)]
+    if not wanted:
+        raise HTTPException(400, "No weak answers to practise yet. Complete an interview first.")
+    found = (db.query(Question).join(Interview, Question.interview_id == Interview.id)
+             .filter(Question.id.in_(wanted), Interview.user_id == user.id).all())
+    roots = {q.id: q for q in found}
+    # A retry of a retry repeats the original question.
+    originals = {q.parent_question_id for q in found if q.parent_question_id and not q.is_followup}
+    if originals - set(roots):
+        for q in (db.query(Question).join(Interview, Question.interview_id == Interview.id)
+                  .filter(Question.id.in_(originals - set(roots)), Interview.user_id == user.id).all()):
+            roots[q.id] = q
+    ordered: list[Question] = []
+    for question_id in wanted:
+        q = roots.get(question_id)
+        if q is None:
+            continue
+        root = roots.get(q.parent_question_id) if q.parent_question_id and not q.is_followup else q
+        if root is not None and root not in ordered:
+            ordered.append(root)
+    if not ordered:
+        raise HTTPException(404, "Question not found")
+    first = db.get(Interview, ordered[0].interview_id)
+    interview = Interview(
+        user_id=user.id, job_role_id=first.job_role_id, interview_type=first.interview_type, difficulty=first.difficulty,
+        duration_minutes=15, answer_mode=body.answer_mode, coding_language=first.coding_language, question_source="retry",
+        status="in_progress", started_at=datetime.now(timezone.utc),
+        selected_topics=dumps(sorted({q.topic for q in ordered if q.topic})),
+    )
+    db.add(interview)
+    db.flush()
+    for index, q in enumerate(ordered):
+        db.add(Question(
+            interview_id=interview.id, question_text=q.question_text, category=q.category, difficulty=q.difficulty,
+            topic=q.topic, reference_points=q.reference_points, source_title=q.source_title, source_url=q.source_url,
+            is_coding=q.is_coding, code_example=q.code_example, order_index=index, parent_question_id=q.id,
+        ))
+    db.commit()
     return _interview_out(_owned(db, interview.id, user), include_questions=True)
 
 
@@ -426,7 +490,13 @@ def add_delivery(interview_id: str, body: DeliveryIn, user: User = Depends(get_c
 
 
 @router.post("/{interview_id}/complete")
-def complete_interview(interview_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def complete_interview(interview_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                       progress_id: str | None = Header(None, alias="X-Progress-Id")):
+    with progress.track(progress_id, user.id):
+        return _complete_interview(interview_id, user, db)
+
+
+def _complete_interview(interview_id: str, user: User, db: Session):
     row = _owned(db, interview_id, user)
     if row.assessment:
         return {"report_id": row.assessment.report.id if row.assessment.report else None, "interview_id": row.id,
@@ -444,13 +514,19 @@ def complete_interview(interview_id: str, user: User = Depends(get_current_user)
 
 
 @router.post("/{interview_id}/cancel")
-def cancel_interview(interview_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def cancel_interview(interview_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                     progress_id: str | None = Header(None, alias="X-Progress-Id")):
+    with progress.track(progress_id, user.id):
+        return _cancel_interview(interview_id, user, db)
+
+
+def _cancel_interview(interview_id: str, user: User, db: Session):
     row = _owned(db, interview_id, user)
     if row.status == "completed":
         raise HTTPException(400, "A completed interview cannot be cancelled")
     answered = any(q.response for q in row.questions)
     if answered:
-        return complete_interview(interview_id, user, db)
+        return _complete_interview(interview_id, user, db)
     row.status = "cancelled"
     row.completed_at = datetime.now(timezone.utc)
     db.commit()

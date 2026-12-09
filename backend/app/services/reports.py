@@ -125,7 +125,11 @@ def _recommendations(interview: Interview, details, topic_scores: dict[str, list
 
 def complete(db: Session, interview: Interview) -> Report:
     """Score, assess, and save the report for an interview with at least one answer. Caller commits."""
+    from app.services import progress
+
+    progress.step("Scoring your answers")
     scores = _score_all(interview)
+    progress.step("Assessing the six criteria and your topics")
     for existing in db.query(AnswerScore).filter(AnswerScore.response_id.in_([s.response_id for s in scores])).all():
         db.delete(existing)
     db.flush()
@@ -147,6 +151,7 @@ def complete(db: Session, interview: Interview) -> Report:
         average = round(answer_average(score), 1)
         topic_scores.setdefault(question.topic, []).append(average)
         answers.append({
+            "question_id": question.id,
             "question": question.question_text,
             "answer": question.response.answer_text,
             "topic": question.topic,
@@ -199,6 +204,7 @@ def complete(db: Session, interview: Interview) -> Report:
     report = Report(assessment_id=assessment.id, report_content=json.dumps(content))
     db.add(report)
     db.flush()
+    progress.step("Writing the PDF report")
     try:
         report.pdf_path = write_report_pdf(report.id, content)
     except Exception:  # the PDF can be regenerated on download; never lose the report over it

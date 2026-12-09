@@ -5,7 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
-from app.routers import auth, dashboard, interviews, profile, resumes, roles, syllabi
+from app.routers import admin, auth, dashboard, interviews, profile, resumes, roles, syllabi
+from app.services import question_bank
 from app.services.seed import seed_roles
 from app.database import SessionLocal
 
@@ -14,6 +15,7 @@ async def lifespan(_: FastAPI):
     db = SessionLocal()
     try:
         seed_roles(db)
+        question_bank.seed(db)
     finally:
         db.close()
     yield
@@ -38,7 +40,7 @@ app.add_middleware(
     allow_origins=settings.cors_origin_list,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Progress-Id"],
 )
 
 
@@ -61,5 +63,6 @@ app.include_router(syllabi.router)
 app.include_router(roles.router)
 app.include_router(interviews.router)
 app.include_router(dashboard.router)
+app.include_router(admin.router)
 
 

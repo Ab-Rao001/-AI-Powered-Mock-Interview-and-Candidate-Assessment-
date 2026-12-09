@@ -4,6 +4,7 @@ import './App.css'
 import { clearToken, downloadFile, readToken, request, saveToken } from './lib/api'
 import { Empty } from './components/ui'
 import NotificationCenter from './components/NotificationCenter'
+import LiveProgress from './components/LiveProgress'
 import AuthScreen from './pages/AuthScreen'
 import HomePage from './pages/HomePage'
 import PracticePage from './pages/PracticePage'
@@ -15,13 +16,15 @@ import ReportsPage from './pages/ReportsPage'
 import ReportPage from './pages/ReportPage'
 import SettingsPage from './pages/SettingsPage'
 import HelpPage from './pages/HelpPage'
+import AdminPage from './pages/AdminPage'
 
 // [path, sidebar label, icon, mobile label]
 const NAV = [
   ['/', 'Overview', '⌂', 'Home'], ['/practice', 'New interview', '✦', 'Practice'], ['/history', 'Interview history', '◷', 'History'],
   ['/resume', 'CV analyzer', '▤', 'CV'], ['/study', 'Study materials', '▧', 'Study'], ['/reports', 'Reports', '▥', 'Reports'], ['/settings', 'Settings', '⚙', 'Settings'], ['/help', 'Help & support', '?', 'Help'],
 ]
-const crumbFor = pathname => pathname.startsWith('/session/') ? 'Interview session' : /^\/reports\/.+/.test(pathname) ? 'Performance report' : NAV.find(([path]) => path === pathname)?.[1] || 'Workspace'
+const ADMIN_NAV = ['/admin', 'Admin', '◆', 'Admin']
+const crumbFor = pathname => pathname === '/admin' ? 'Platform admin' : pathname.startsWith('/session/') ? 'Interview session' : /^\/reports\/.+/.test(pathname) ? 'Performance report' : NAV.find(([path]) => path === pathname)?.[1] || 'Workspace'
 
 function App() {
   const navigate = useNavigate()
@@ -30,6 +33,23 @@ function App() {
   const [user, setUser] = useState(null)
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(false)
+  const [live, setLive] = useState(null)
+  const [installPrompt, setInstallPrompt] = useState(null)
+  useEffect(() => {
+    // Chrome and Edge offer installation through this event; Safari users use Share > Add to Home Screen.
+    const offer = event => { event.preventDefault(); setInstallPrompt(event) }
+    const installed = () => setInstallPrompt(null)
+    window.addEventListener('beforeinstallprompt', offer)
+    window.addEventListener('appinstalled', installed)
+    return () => { window.removeEventListener('beforeinstallprompt', offer); window.removeEventListener('appinstalled', installed) }
+  }, [])
+  const install = async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice.catch(() => null); setInstallPrompt(null) }
+  // Runs a slow request while showing its live steps; work receives the progress id to send.
+  const track = useCallback(async (title, work) => {
+    const id = crypto.randomUUID()
+    setLive({ id, title })
+    try { return await work(id) } finally { setLive(null) }
+  }, [])
   // Errors belong to the screen that raised them, so they disappear when the user navigates away.
   const [errorState, setErrorState] = useState(null)
   const error = errorState && errorState.path === location.pathname ? errorState.message : ''
@@ -93,16 +113,26 @@ function App() {
   const startInterview = async config => {
     setBusy(true); setError('')
     try {
-      const row = await request('/interviews', { method: 'POST', body: JSON.stringify(config) })
+      const row = await track(config.start_now ? 'Preparing your interview' : 'Preparing your scheduled interview', progressId => request('/interviews', { method: 'POST', body: JSON.stringify(config), progressId }))
       await refresh()
       navigate(config.start_now ? `/session/${row.id}` : '/history')
       notify(config.start_now ? 'Interview started.' : 'Interview scheduled.')
     } catch (e) { setError(e.message) } finally { setBusy(false) }
   }
+  const startRetry = async questionIds => {
+    setBusy(true); setError('')
+    try {
+      const row = await request('/interviews/retry', { method: 'POST', body: JSON.stringify({ question_ids: questionIds }) })
+      await refresh()
+      navigate(`/session/${row.id}`)
+      notify('Retry session started. Try a fuller answer this time.')
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const startRecommended = rec => startInterview({ job_role_id: rec.job_role_id, interview_type: rec.interview_type, difficulty: rec.difficulty, duration_minutes: rec.duration_minutes, answer_mode: 'text', coding_language: 'JavaScript', question_source: 'role', selected_topics: [], start_now: true })
   const finishInterview = async (interviewId, action) => {
     setBusy(true); setError('')
     try {
-      const out = await request(`/interviews/${interviewId}/${action}`, { method: 'POST' })
+      const out = await track('Scoring your answers and building your report', progressId => request(`/interviews/${interviewId}/${action}`, { method: 'POST', progressId }))
       await refresh()
       navigate(out.report_id ? `/reports/${out.report_id}` : '/history')
     } catch (e) { setError(e.message) } finally { setBusy(false) }
@@ -116,26 +146,28 @@ function App() {
     <aside className="sidebar">
       <button className="brand" onClick={() => navigate('/')}><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span><small>PREPARE WITH PURPOSE</small></span></button>
       <div className="side-label">WORKSPACE</div>
-      <nav>{NAV.map(([path, label, icon, shortLabel]) => <button key={path} aria-label={label} title={label} aria-current={location.pathname === path ? 'page' : undefined} className={`nav-link ${location.pathname === path ? 'selected' : ''}`} onClick={() => navigate(path)}><span className="nav-icon">{icon}</span><span className="nav-label-desktop">{label}</span><span className="nav-label-mobile">{shortLabel}</span>{path === '/reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}</nav>
+      <nav>{(user?.is_admin ? [...NAV, ADMIN_NAV] : NAV).map(([path, label, icon, shortLabel]) => <button key={path} aria-label={label} title={label} aria-current={location.pathname === path ? 'page' : undefined} className={`nav-link ${location.pathname === path ? 'selected' : ''}`} onClick={() => navigate(path)}><span className="nav-icon">{icon}</span><span className="nav-label-desktop">{label}</span><span className="nav-label-mobile">{shortLabel}</span>{path === '/reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}</nav>
       <div className="side-note"><div className="side-note-icon">✦</div><b>Small steps, stronger interviews.</b><p>Your practice history stays here so you can see your progress.</p></div>
       <button className="profile-button" onClick={() => navigate('/settings')}><span className="avatar">{(user?.full_name || 'U').split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase()}</span><span className="profile-name">{user?.full_name || 'Candidate'}<small>{user?.email}</small></span><span className="more">•••</span></button>
     </aside>
     <div className="main-column">
-      <header className="topbar"><div className="crumb">Candidate workspace <span>/</span> <b>{crumbFor(location.pathname)}</b></div><div className="top-actions"><span className="secure-label">● Your private workspace</span><NotificationCenter rows={notifications} onSelect={openNotification}/><button className="button quiet" onClick={logout}>Sign out</button></div></header>
+      <header className="topbar"><div className="crumb">Candidate workspace <span>/</span> <b>{crumbFor(location.pathname)}</b></div><div className="top-actions"><span className="secure-label">● Your private workspace</span>{installPrompt && <button className="button secondary install-button" onClick={install} title="Install InterviewAI as an app on this device">⤓ Install app</button>}<NotificationCenter rows={notifications} onSelect={openNotification}/><button className="button quiet" onClick={logout}>Sign out</button></div></header>
       <main className="content">
         {error && <div role="alert" className="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
-        {busy && <div className="busy-line" role="status"><i /> Working…</div>}
+        {busy && !live && <div className="busy-line" role="status"><i /> Working…</div>}
+        {live && <LiveProgress key={live.id} progressId={live.id} title={live.title}/>}
         <Routes>
-          <Route path="/" element={<HomePage user={user} data={dashboard} onNavigate={navigate} onStart={() => navigate('/practice')} onReport={openReport} onInterview={openInterview} />}/>
+          <Route path="/" element={<HomePage user={user} data={dashboard} onNavigate={navigate} onStart={() => navigate('/practice')} onReport={openReport} onInterview={openInterview} onRetry={startRetry} onStartRecommended={startRecommended} busy={busy} />}/>
           <Route path="/practice" element={<PracticePage user={user} roles={roles} resumes={resumes} syllabi={syllabi} onStart={startInterview} busy={busy} />}/>
           <Route path="/session/:id" element={<SessionRoute onError={setError} onEnd={id => { if (window.confirm('End this interview now? Submitted answers will be assessed and saved.')) finishInterview(id, 'cancel') }} onComplete={id => finishInterview(id, 'complete')} />}/>
           <Route path="/history" element={<HistoryPage rows={interviews} onOpen={openInterview} onReport={openReport} onNew={() => navigate('/practice')} onReschedule={async (id, scheduledAt) => { try { await request(`/interviews/${id}/schedule`, { method: 'PATCH', body: JSON.stringify({ scheduled_at: scheduledAt }) }); await refresh(); notify('Interview rescheduled.') } catch (e) { setError(e.message) } }} onCancel={async id => { if (!window.confirm('Cancel this scheduled interview?')) return; try { await request(`/interviews/${id}/cancel`, { method: 'POST' }); await refresh(); notify('Interview cancelled.') } catch (e) { setError(e.message) } }} />}/>
-          <Route path="/resume" element={<ResumePage resumes={resumes} roles={roles} onRefresh={refresh} onError={setError} notify={notify} />}/>
+          <Route path="/resume" element={<ResumePage track={track} resumes={resumes} roles={roles} onRefresh={refresh} onError={setError} notify={notify} />}/>
           <Route path="/study" element={<StudyPage syllabi={syllabi} onRefresh={refresh} onError={setError} notify={notify} />}/>
           <Route path="/reports" element={<ReportsPage reports={reports} onOpen={openReport} />}/>
-          <Route path="/reports/:id" element={<ReportRoute onBack={() => navigate('/reports')} onError={setError} />}/>
+          <Route path="/reports/:id" element={<ReportRoute onBack={() => navigate('/reports')} onError={setError} onRetry={id => startRetry([id])} busy={busy} />}/>
           <Route path="/help" element={<HelpPage user={user} notify={notify} onError={setError} onNavigate={navigate} />}/>
           <Route path="/settings" element={user ? <SettingsPage user={user} roles={roles} onSaved={u => { setUser(u); notify('Settings saved.') }} onTokenRotated={newToken => { saveToken(newToken); setToken(newToken) }} onDeleted={logout} notify={notify} onError={setError} /> : <div className="loading-card">Loading your workspace…</div>}/>
+          <Route path="/admin" element={!user ? <div className="loading-card">Loading your workspace…</div> : user.is_admin ? <AdminPage user={user} notify={notify} onError={setError} /> : <Navigate to="/" replace />}/>
           <Route path="*" element={<Navigate to="/" replace />}/>
         </Routes>
       </main>
@@ -161,7 +193,7 @@ function SessionRoute({ onError, onEnd, onComplete }) {
   return <SessionPage key={interview.id} interview={interview} onChange={setInterview} onEnd={() => onEnd(id)} onComplete={() => onComplete(id)} onError={onError} />
 }
 
-function ReportRoute({ onBack, onError }) {
+function ReportRoute({ onBack, onError, onRetry, busy }) {
   const { id } = useParams()
   const [report, setReport] = useState(null)
   const [failed, setFailed] = useState(false)
@@ -180,7 +212,7 @@ function ReportRoute({ onBack, onError }) {
   }, [id, onError])
   if (failed) return <div className="panel"><Empty title="Report not available" text="It may have been removed, or the link is incorrect."/></div>
   if (!report || report.id !== id) return <div className="loading-card">Loading report…</div>
-  return <ReportPage report={report} onBack={onBack} onDownload={() => downloadFile(`/interviews/reports/${id}/pdf`, `interviewai-report-${id.slice(0, 8)}.pdf`).catch(e => onError(e.message))} />
+  return <ReportPage report={report} onBack={onBack} onRetry={onRetry} busy={busy} onDownload={() => downloadFile(`/interviews/reports/${id}/pdf`, `interviewai-report-${id.slice(0, 8)}.pdf`).catch(e => onError(e.message))} />
 }
 
 export default App

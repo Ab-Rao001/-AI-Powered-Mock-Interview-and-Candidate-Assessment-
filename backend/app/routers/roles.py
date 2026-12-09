@@ -22,7 +22,7 @@ def _source(row: ResearchSource) -> dict:
 
 @router.get("")
 def list_roles(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    rows = db.query(JobRole).order_by(JobRole.category, JobRole.role_name).all()
+    rows = db.query(JobRole).filter(JobRole.active.is_(True)).order_by(JobRole.category, JobRole.role_name).all()
     return [
         {
             "id": r.id,

@@ -8,7 +8,7 @@ const methodLabel = m => {
   return METHOD_NAMES[used[0] || m.primary] || METHOD_NAMES.rules
 }
 
-export default function ReportPage({ report, onBack, onDownload }) {
+export default function ReportPage({ report, onBack, onDownload, onRetry, busy }) {
   const content = report
   const method = content.scoring_method
   return <>
@@ -45,6 +45,7 @@ export default function ReportPage({ report, onBack, onDownload }) {
         {a.rewrite && <p><b>A stronger answer could:</b> {a.rewrite}</p>}
         {a.low_confidence && <p className="muted">The voice transcript had low confidence, so this score may not reflect what you said.</p>}
         {a.speech && <p><b>Speech notes:</b> {a.speech.pace_feedback} {a.speech.clarity_feedback} {a.speech.filler_word_observations}</p>}
+        {a.question_id && !a.is_followup && a.average != null && a.average < 70 && onRetry && <p><button className="button secondary small-button" disabled={busy} onClick={() => onRetry(a.question_id)}>↻ Practise this question again</button></p>}
         {a.source_url ? <p><b>Reference:</b> <a href={a.source_url} target="_blank" rel="noreferrer noopener">{a.source_title || 'View source'} ↗</a></p> : a.source_title && <p><b>Based on:</b> {a.source_title}</p>}
       </details>)}
     </section>

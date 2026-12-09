@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -8,6 +8,7 @@ from app.config import STORAGE_DIR
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import Interview, JobRole, Notification, Resume, ResumeAnalysis, User
+from app.services import progress
 from app.services.cv_analysis import analyze
 from app.services.documents import UploadTooLarge, dumps, extension_ok, extract_text, loads, read_upload, save_upload, split_sections, find_skills, validate_upload_content
 
@@ -99,7 +100,13 @@ async def upload_resume(
 
 
 @router.post("/{resume_id}/analyze")
-def analyze_resume(resume_id: str, job_role_id: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def analyze_resume(resume_id: str, job_role_id: str = Form(...), user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                   progress_id: str | None = Header(None, alias="X-Progress-Id")):
+    with progress.track(progress_id, user.id):
+        return _analyze_resume(resume_id, job_role_id, user, db)
+
+
+def _analyze_resume(resume_id: str, job_role_id: str, user: User, db: Session):
     row = db.get(Resume, resume_id)
     if not row or row.user_id != user.id:
         raise HTTPException(404, "Resume not found")

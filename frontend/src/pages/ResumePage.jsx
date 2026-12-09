@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { downloadFile, fmtDate, request } from '../lib/api'
 import { Field, PageTitle, Empty } from '../components/ui'
 
-export default function ResumePage({ resumes, roles, onRefresh, onError, notify }) {
+export default function ResumePage({ track, resumes, roles, onRefresh, onError, notify }) {
   const [file, setFile] = useState(null)
   const [roleId, setRoleId] = useState('')
   const [busy, setBusy] = useState(false)
   const [analysis, setAnalysis] = useState(null)
   const shown = analysis || resumes.find(r => r.is_active)?.analysis
   const upload = async e => { e.preventDefault(); if (!file) return; setBusy(true); onError(''); try { const data = new FormData(); data.append('file', file); await request('/resumes', { method: 'POST', body: data }); setFile(null); e.target.reset(); await onRefresh(); notify('CV uploaded and processed.') } catch (err) { onError(err.message) } finally { setBusy(false) } }
-  const analyze = async id => { if (!roleId) return; setBusy(true); onError(''); try { const data = new FormData(); data.append('job_role_id', roleId); const out = await request(`/resumes/${id}/analyze`, { method: 'POST', body: data }); setAnalysis(out.analysis); await onRefresh(); notify('CV analysis complete.') } catch (e) { onError(e.message) } finally { setBusy(false) } }
+  const analyze = async id => { if (!roleId) return; setBusy(true); onError(''); try { const data = new FormData(); data.append('job_role_id', roleId); const out = await track('Analysing your CV', progressId => request(`/resumes/${id}/analyze`, { method: 'POST', body: data, progressId })); setAnalysis(out.analysis); await onRefresh(); notify('CV analysis complete.') } catch (e) { onError(e.message) } finally { setBusy(false) } }
   const remove = async id => { if (!window.confirm('Delete this CV and its saved analysis? Past interview reports are kept.')) return; try { await request(`/resumes/${id}`, { method: 'DELETE' }); setAnalysis(null); await onRefresh(); notify('CV deleted.') } catch (e) { onError(e.message) } }
   const download = r => downloadFile(`/resumes/${r.id}/file`, r.file_name).catch(e => onError(e.message))
   return <><PageTitle eyebrow="YOUR EXPERIENCE, IN CONTEXT" title="CV analyzer" description="Review how your CV aligns with a role and find clear ways to strengthen it."/>

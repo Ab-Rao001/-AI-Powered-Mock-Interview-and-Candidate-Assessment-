@@ -67,6 +67,9 @@ class User(Base):
     profile_links: Mapped[str] = mapped_column(Text, default="")
     # Incremented on password change/reset; tokens carrying an older version are rejected.
     token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Administration: admins manage roles, the question bank and accounts; disabled accounts cannot sign in.
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     resumes: Mapped[list["Resume"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     syllabi: Mapped[list["Syllabus"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -94,6 +97,8 @@ class JobRole(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     requirements: Mapped[str] = mapped_column(Text, default="")
     coding_role: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Retired roles stay for past interviews and reports but are not offered for new practice.
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
 
     sources: Mapped[list["ResearchSource"]] = relationship(back_populates="role", cascade="all, delete-orphan")
 
@@ -357,3 +362,35 @@ class SupportMessage(Base):
     subject: Mapped[str] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class BankQuestion(Base):
+    """Curated interview questions, editable by admins (seeded from app/data/question_bank.py)."""
+
+    __tablename__ = "bank_questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    roles: Mapped[str] = mapped_column(Text, default='["*"]')  # JSON list of role names, "*" = every role
+    category: Mapped[str] = mapped_column(String(50), index=True)
+    difficulty: Mapped[str] = mapped_column(String(20), default="Intermediate")
+    topic: Mapped[str] = mapped_column(String(150), default="")
+    question: Mapped[str] = mapped_column(Text)
+    points: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AuditEvent(Base):
+    """Administrative actions, kept so every change to roles, questions or accounts can be traced."""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    actor_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_email: Mapped[str] = mapped_column(String(255), default="")
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    target_type: Mapped[str] = mapped_column(String(40), default="")
+    target_id: Mapped[str] = mapped_column(String(36), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

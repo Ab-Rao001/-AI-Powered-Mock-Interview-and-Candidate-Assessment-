@@ -120,6 +120,20 @@ Gemini/OpenAI remain optional: with a key they write feedback wording, and they 
 - Answers are scored on a six-criterion rubric. Every score records whether the AI model or the rule-based fallback produced it, and reports state this.
 - Research sources are labelled **live** (retrieved now) or **curated** (static background). When no live source is available the UI says so.
 
+## Administration
+
+Grant administrator access to a verified account from the command line (there is no way to become an admin from the web app):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\make_admin.py person@example.com
+```
+
+The account then sees **Admin** in the navigation: platform statistics, accounts (disable/enable, admin rights), job roles (add, edit, retire), the question bank, support messages and the audit log. Every change is recorded with the admin who made it. Use `--revoke` to remove access.
+
+## Install as an app
+
+The production build is a progressive web app. In Chrome or Edge (Android or desktop) use **Install app** in the top bar; on an iPhone use Share > Add to Home Screen. Only the app shell is cached for offline start; interview data always comes from the server.
+
 ## Migrations
 
 Schema changes are tracked in `backend/migrations/versions/`. The local bootstrap command applies the current migration. If it sees the complete schema created by the earlier version of this app, it stamps the baseline migration without modifying existing rows. If it sees a partial legacy schema, it stops and asks for a database backup and repair rather than guessing.

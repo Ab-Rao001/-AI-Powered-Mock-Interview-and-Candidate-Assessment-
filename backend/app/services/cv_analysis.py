@@ -222,9 +222,15 @@ def _ai_analysis(resume: Resume, role: JobRole, rules: dict) -> dict | None:
 
 
 def analyze(resume: Resume, role: JobRole, professional_summary: str = "", profile_links: str = "", opted_in: bool = False) -> dict:
+    from app.services import progress
+
+    progress.step("Reading your CV and matching requirements")
     rules = _rule_analysis(resume, role)
+    progress.step("Recognising skills with the trained models")
     base = _model_analysis(resume, role, rules) or rules
+    progress.step("Writing findings and checking each one against your CV")
     result = _ai_analysis(resume, role, base) or base
+    progress.step("Estimating fit with the role")
     result["role_fit"] = role_fit(resume.extracted_text or "", role)
     required = requirements_of(role)
     result["match_score"] = round(100 * len(result["matched"]) / len(required), 1) if required else 0

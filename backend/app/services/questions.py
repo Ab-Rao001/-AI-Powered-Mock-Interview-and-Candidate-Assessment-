@@ -10,8 +10,8 @@ from the retrieved excerpt for each topic, and the rest come from the local ques
 """
 import re
 
-from app.data.question_bank import BANK
 from app.models import Interview, JobRole, Question, ResearchSource, Resume, Syllabus
+from app.services import progress, question_bank
 from app.services.documents import loads
 from app.ml import models as ml
 from app.services.llm import complete_json
@@ -44,7 +44,7 @@ def _category_ok(item_category: str, interview_type: str) -> bool:
 def _from_bank(role: JobRole, interview: Interview, limit: int) -> list[dict]:
     """Bank questions for the role, preferring the requested category and the closest difficulty."""
     wanted = DIFFICULTY_RANK.get(interview.difficulty, 2)
-    for_role = [item for item in BANK if "*" in item["roles"] or role.role_name in item["roles"]]
+    for_role = [item for item in question_bank.items() if "*" in item["roles"] or role.role_name in item["roles"]]
     # Semantic relevance to the role and chosen topics (embedding model); 0 when unavailable.
     query = " ".join([role.role_name, role.description or "", role.requirements or "", " ".join(loads(interview.selected_topics, []))])
     sims = ml.similarity([query], [f"{item.get('topic', '')}: {item['question']}" for item in for_role])
@@ -193,16 +193,22 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
     count = question_count(interview.duration_minutes)
     source = interview.question_source
     use_material = source in {"syllabus", "mixed"}
+    if use_material and syllabus:
+        progress.step("Finding the relevant parts of your study material")
     excerpts = _syllabus_excerpts(syllabus, loads(interview.selected_topics, []), count if source == "syllabus" else 3) if use_material else []
     items: list[dict] = []
     if source != "bank":
+        progress.step("Writing questions for you")
         items = _from_llm(role, interview, resume, syllabus, sources if source != "syllabus" else [], excerpts, count) or []
     if len(items) < count and excerpts:
         covered = {item["topic"].lower() for item in items}
         uncovered = [e for e in excerpts if e["topic"].lower() not in covered]
         items += _from_syllabus(syllabus, uncovered, interview.difficulty, count if source == "syllabus" else 3)
     if len(items) < count and source != "syllabus":
+        progress.step("Adding questions from the curated bank")
         items += _from_bank(role, interview, count)
+    progress.step("Removing near-duplicate questions")
+    progress.note_model("sentence embeddings" if ml.status().get("embedding_model") else "")
 
     unique: list[dict] = []
     sims = ml.similarity([i["question"] for i in items], [i["question"] for i in items]) if items else None

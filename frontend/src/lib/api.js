@@ -13,7 +13,9 @@ export const request = async (path, options = {}) => {
   const headers = new Headers(options.headers || {})
   if (readToken()) headers.set('Authorization', `Bearer ${readToken()}`)
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${API}${path}`, { ...options, headers })
+  if (options.progressId) headers.set('X-Progress-Id', options.progressId)
+  const { progressId: _progressId, ...fetchOptions } = options
+  const response = await fetch(`${API}${path}`, { ...fetchOptions, headers })
   const payload = response.status === 204 ? null : await response.json().catch(() => ({}))
   if (!response.ok) {
     const detail = Array.isArray(payload?.detail) ? payload.detail.map(item => item.msg).join('; ') : payload?.detail

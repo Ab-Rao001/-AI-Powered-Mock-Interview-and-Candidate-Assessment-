@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session, joinedload
 
@@ -186,3 +186,22 @@ def ai_status(user: User = Depends(get_current_user)):
 @router.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@router.get("/progress/{progress_id}")
+def live_progress(progress_id: str, user: User = Depends(get_current_user)):
+    """Steps of a slow request this account started with an X-Progress-Id header."""
+    from app.services import progress
+
+    state = progress.read(progress_id, user.id)
+    if state is None:
+        raise HTTPException(404, "No progress for this request yet")
+    return state
+
+
+@router.get("/practice-plan")
+def practice_plan(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Retry queue (spaced repetition), recommended next session, weekly goal and streak."""
+    from app.services.practice_plan import plan
+
+    return plan(db, user)

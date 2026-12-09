@@ -97,11 +97,27 @@ def last_model(task: str) -> str:
     return _used.get(task, "")
 
 
+def model_label(provider: str | None) -> str:
+    """A readable name for a provider_for() value, shown in live progress."""
+    if not provider:
+        return ""
+    if provider.startswith("ollama:"):
+        name = provider.split(":", 1)[1]
+        if name.startswith("interviewai"):
+            return "Qwen3-4B fine-tuned for InterviewAI (local)"
+        known = {"qwen3:4b": "Qwen3-4B", "gemma3:4b": "Gemma 3 4B"}
+        return f"{known.get(name, name)} (local)"
+    return {"gemini": "Gemini (cloud)", "openai": "OpenAI (cloud)"}.get(provider, provider)
+
+
 def complete_json(system: str, user: str, task: str = "questions", schema: dict | None = None) -> dict | None:
     """``schema`` (JSON Schema) constrains local models to exactly that structure."""
     provider = provider_for(task)
     if provider is None:
         return None
+    from app.services import progress
+
+    progress.note_model(model_label(provider))
     try:
         if provider.startswith("ollama:"):
             result = _ollama(provider.split(":", 1)[1], system, user, schema, TASK_TOKENS.get(task, 1200))

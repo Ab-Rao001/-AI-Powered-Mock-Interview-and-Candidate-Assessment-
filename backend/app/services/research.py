@@ -24,7 +24,10 @@ from app.models import JobRole, ResearchSource
 from app.services.retrieval import tokens
 
 logger = logging.getLogger("interviewai.research")
-USER_AGENT = "InterviewAI-FYP/1.0 (educational interview-practice project)"
+def user_agent() -> str:
+    """Wikimedia's robot policy requires a contact in automated clients' User-Agent."""
+    contact = f"+{settings.http_contact}; " if settings.http_contact else ""
+    return f"InterviewAI-FYP/1.0 ({contact}educational interview-practice project)"
 
 # Searches only these domains (and their subdomains). Official or standards bodies first.
 TRUSTED_DOMAINS = {
@@ -84,7 +87,7 @@ def fetch_wikipedia(role_name: str) -> dict | None:
         found = httpx.get(
             "https://en.wikipedia.org/w/api.php",
             params={"action": "query", "list": "search", "srsearch": role_name, "srlimit": 1, "format": "json"},
-            headers={"User-Agent": USER_AGENT}, timeout=8,
+            headers={"User-Agent": user_agent()}, timeout=8,
         )
         found.raise_for_status()
         hits = found.json().get("query", {}).get("search", [])
@@ -95,7 +98,7 @@ def fetch_wikipedia(role_name: str) -> dict | None:
             return None  # the best hit is about something else
         summary = httpx.get(
             "https://en.wikipedia.org/api/rest_v1/page/summary/" + title.replace(" ", "_"),
-            headers={"User-Agent": USER_AGENT}, timeout=8,
+            headers={"User-Agent": user_agent()}, timeout=8,
         )
         if summary.status_code != 200:
             return None

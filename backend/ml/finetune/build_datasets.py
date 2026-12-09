@@ -134,30 +134,90 @@ def _role(item: dict) -> NS:
               requirements=item["requirements"])
 
 
+def _curated(role) -> list:
+    return [NS(source_title=s["title"], source_url=s["url"], source_type="curated", publication_date="",
+               relevant_content=s["content"]) for s in research.curated_for(role)]
+
+
+def _question_request(requests: list, item: dict, interview_type: str, difficulty: str, count: int, sources: list,
+                      excerpts: list | None = None, syllabus_title: str = "", question_source: str = "role") -> None:
+    """Capture the app's question prompt for one interview setup and queue it for the teacher."""
+    role = _role(item)
+    interview = NS(id="i", interview_type=interview_type, difficulty=difficulty, duration_minutes=15,
+                   question_source=question_source, selected_topics="[]", coding_language="")
+    syllabus = NS(title=syllabus_title) if excerpts else None
+    rec = Recorder()
+    with mock.patch.object(questions, "complete_json", rec):
+        questions._from_llm(role, interview, None, syllabus, sources, excerpts or [], count)
+    requests.append({
+        "id": f"q-{len(requests)}", "kind": "questions", "teacher": {**rec.calls[0], "max_tokens": 1400},
+        "meta": {"role": item, "interview_type": interview_type, "difficulty": difficulty, "count": count,
+                 "sources": [vars(s) for s in sources], "excerpts": excerpts or [], "syllabus_title": syllabus_title,
+                 "question_source": question_source},
+    })
+
+
 def question_requests(rng: random.Random) -> list[dict]:
-    requests = []
+    """Role-based questions: every role x interview category x difficulty, half with research sources (RAG)."""
+    requests: list[dict] = []
     for item in ROLES:
-        role = _role(item)
         government = item["category"].lower() == "government"
         types = GOVERNMENT_TYPES if government else [t for t in TECHNICAL_TYPES if t != "Coding challenge" or item.get("coding_role")]
         for interview_type in types:
             for difficulty in DIFFICULTIES:
-                curated = [NS(source_title=s["title"], source_url=s["url"], source_type="curated", publication_date="",
-                              relevant_content=s["content"]) for s in research.curated_for(role)]
-                sources = curated if rng.random() < 0.5 else []
-                count = rng.choice([4, 5, 7])
-                interview = NS(id="i", interview_type=interview_type, difficulty=difficulty, duration_minutes=15,
-                               question_source="role", selected_topics="[]", coding_language="")
-                rec = Recorder()
-                with mock.patch.object(questions, "complete_json", rec):
-                    questions._from_llm(role, interview, None, None, sources, [], count)
-                call = rec.calls[0]
-                requests.append({
-                    "id": f"q-{len(requests)}", "kind": "questions", "teacher": {**call, "max_tokens": 1400},
-                    "meta": {"role": item, "interview_type": interview_type, "difficulty": difficulty, "count": count,
-                             "sources": [vars(s) for s in sources]},
-                })
+                sources = _curated(_role(item)) if rng.random() < 0.5 else []
+                _question_request(requests, item, interview_type, difficulty, rng.choice([4, 5, 7]), sources)
     return requests
+
+
+# Which roles and interview categories fit each study subject (ml/fetch_data.py SYLLABUS).
+SUBJECT_SETUP = {
+    "Database Systems": (["Database Administrator", "Backend Developer", "Software Engineer"], ["Technical"]),
+    "Operating Systems": (["Computer Science Graduate (General)", "Software Engineer", "Programmer"], ["Technical"]),
+    "Computer Networks": (["Computer Science Graduate (General)", "Software Engineer", "Backend Developer"], ["Technical"]),
+    "Data Structures and Algorithms": (["Programmer", "Software Engineer", "Computer Science Graduate (General)"], ["Technical", "Coding challenge"]),
+    "Object-Oriented Programming": (["Programmer", "Software Engineer", "Computer Science Graduate (General)"], ["Technical"]),
+    "Software Engineering": (["Software Engineer", "Product Manager", "Computer Science Graduate (General)"], ["Technical", "System design"]),
+    "Web Development": (["Web Developer", "Frontend Developer", "Backend Developer"], ["Technical"]),
+    "Pakistan Affairs": (["Civil Services (CSS/PMS)", "FPSC / PPSC General Recruitment", "Government Officer"], ["Pakistan Affairs", "Government"]),
+    "Government and Public Administration": (["Public Administration", "Government Officer", "Civil Services (CSS/PMS)"], ["Government", "Role knowledge"]),
+    "Economics": (["Civil Services (CSS/PMS)", "FPSC / PPSC General Recruitment", "Public Administration"], ["General Knowledge", "Government"]),
+    "General Knowledge": (["FPSC / PPSC General Recruitment", "Civil Services (CSS/PMS)"], ["General Knowledge"]),
+}
+N_SYLLABUS_PER_SUBJECT = 18
+N_MIXED_PER_SUBJECT = 6
+
+
+def syllabus_question_requests(rng: random.Random) -> list[dict]:
+    """Syllabus-only and mixed (role research + material) questions, with excerpts chosen by the app's own retrieval."""
+    path = DATA / "syllabus" / "material.jsonl"
+    if not path.exists():
+        print("  no syllabus material: run python ml/fetch_data.py syllabus", flush=True)
+        return []
+    material: dict[str, list[dict]] = {}
+    for row in read_jsonl(path):
+        material.setdefault(row["subject"], []).append(row)
+    roles = {r["role_name"]: r for r in ROLES}
+    requests: list[dict] = []
+    for subject, rows in material.items():
+        role_names, types = SUBJECT_SETUP[subject]
+        topics = [r["topic"] for r in rows]
+        # The candidate's "uploaded" notes: one document with a heading per topic, as a real syllabus upload would be.
+        document = f"{subject}\n\n" + "\n\n".join(f"{r['topic']}\n{r['text']}" for r in rows)
+        syllabus = NS(title=f"{subject} notes", extracted_text=document, topics_json=json.dumps(topics))
+        for n in range(N_SYLLABUS_PER_SUBJECT + N_MIXED_PER_SUBJECT):
+            mixed = n >= N_SYLLABUS_PER_SUBJECT
+            item = roles[rng.choice(role_names)]
+            count = rng.choice([4, 5, 7])
+            limit = 3 if mixed else count
+            chosen = rng.sample(topics, min(len(topics), rng.choice([limit, limit + 2])))
+            excerpts = questions._syllabus_excerpts(syllabus, chosen, limit)
+            if not excerpts:
+                continue
+            sources = _curated(_role(item)) if mixed else []
+            _question_request(requests, item, rng.choice(types), rng.choice(DIFFICULTIES), count, sources,
+                              excerpts, syllabus.title, "mixed" if mixed else "syllabus")
+    return [{**r, "id": f"qs-{i}"} for i, r in enumerate(requests)]  # ids distinct from role-based ones
 
 
 def cv_requests(rng: random.Random) -> list[dict]:
@@ -253,6 +313,8 @@ def build_requests() -> None:
 
     print("Question prompts", flush=True)
     requests += question_requests(rng)
+    print("Syllabus question prompts", flush=True)
+    requests += syllabus_question_requests(rng)
     print("CV prompts", flush=True)
     requests += cv_requests(rng)
 
@@ -356,13 +418,15 @@ def assemble_one(request: dict, payload: dict) -> tuple[list[dict], str]:
                 for m in meta["train"].values()], ""
     if kind == "questions":
         role, count = _role(meta["role"]), meta["count"]
+        excerpts = meta.get("excerpts") or []
         interview = NS(id="i", interview_type=meta["interview_type"], difficulty=meta["difficulty"], duration_minutes=15,
-                       question_source="role", selected_topics="[]", coding_language="")
+                       question_source=meta.get("question_source", "role"), selected_topics="[]", coding_language="")
         sources = [NS(**s) for s in meta["sources"]]
+        syllabus = NS(title=meta.get("syllabus_title", "")) if excerpts else None
         with mock.patch.object(questions, "complete_json", Recorder(payload)):
-            cleaned = questions._from_llm(role, interview, None, None, sources, [], count) or []
+            cleaned = questions._from_llm(role, interview, None, syllabus, sources, excerpts, count) or []
         accepted = {normalise(q["question"]) for q in cleaned}
-        labels = {f"S{i + 1}" for i in range(len(sources))}
+        labels = {f"S{i + 1}" for i in range(len(sources))} | {f"M{i + 1}" for i in range(len(excerpts))}
         kept = []
         for item in payload.get("questions") or []:
             if isinstance(item, dict) and normalise(" ".join(str(item.get("question") or "").split())) in accepted:

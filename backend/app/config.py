@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     answer_scorer: str = "model"
     # Speech recognition (faster-whisper, runs locally)
     whisper_model: str = "small"
+    # Contact (project URL or email) sent in the User-Agent of outgoing requests. Wikipedia rejects
+    # automated requests without one, so live Wikipedia research needs it.
+    http_contact: str = ""
     whisper_enabled: bool = True
     # Optional live web search for role research. Off unless a key is configured.
     tavily_api_key: str = ""

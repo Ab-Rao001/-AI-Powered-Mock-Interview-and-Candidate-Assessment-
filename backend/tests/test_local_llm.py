@@ -164,3 +164,24 @@ def test_summary_cleanup_handles_runaway_model_output():
            "You scored 48.1 overall. Clarity was your strongest area. Next, rev")
     assert reports.clean_summary(raw) == "You scored 48.1 overall. Clarity was your strongest area. Next, revise authentication."
     assert reports.clean_summary("One. One. Two. Three. Four. Five.") == "One. Two. Three. Four."
+
+
+def test_ai_status_reports_components_without_loading_models(monkeypatch):
+    h = headers("status@example.com")
+    assert client.get("/api/ai-status").status_code == 401
+    monkeypatch.setattr(llm, "_ollama_ready", lambda model: model == settings.ollama_main_model)
+    monkeypatch.setattr(llm, "_ollama_models", {settings.ollama_main_model})
+    body = client.get("/api/ai-status", headers=h).json()
+    models = {m["role"]: m for m in body["language_models"]["models"]}
+    assert models["main"]["installed"] and not models["light"]["installed"]
+    assert "cv_analysis" in models["main"]["tasks"] and "summary" in models["light"]["tasks"]
+    assert body["speech"]["loaded"] is False  # the status check must not load Whisper
+    assert body["answer_scorer"] == "model"
+
+
+def test_wikipedia_requests_carry_a_contact(monkeypatch):
+    from app.services import research
+    monkeypatch.setattr(settings, "http_contact", "https://example.org/project")
+    assert "+https://example.org/project;" in research.user_agent()
+    monkeypatch.setattr(settings, "http_contact", "")
+    assert "+" not in research.user_agent()

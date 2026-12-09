@@ -68,6 +68,16 @@ def _ollama_ready(model: str) -> bool:
         return model in _ollama_models
 
 
+def local_status() -> dict:
+    """Which local models Ollama serves, and whether the configured ones are installed (cached 30 s)."""
+    models = []
+    for role, name, tasks in (("main", settings.ollama_main_model, [t for t, r in TASKS.items() if r == "main"]),
+                              ("light", settings.ollama_light_model, [t for t, r in TASKS.items() if r == "light"])):
+        models.append({"role": role, "name": name, "installed": _ollama_ready(name), "tasks": tasks,
+                       "fine_tuned": name.startswith("interviewai")})
+    return {"configured": bool(settings.ollama_url), "running": bool(_ollama_models), "models": models}
+
+
 def llm_available(task: str = "questions") -> bool:
     return _ollama_ready(ollama_model(task)) or bool(settings.gemini_api_key or settings.openai_api_key)
 

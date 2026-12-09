@@ -1,0 +1,126 @@
+# %% [markdown]
+# # InterviewAI: fine-tune Qwen3-4B (one click)
+#
+# **Runtime > Change runtime type > T4 GPU**, then **Runtime > Run all**. Nothing to upload.
+#
+# This notebook clones the project from GitHub and runs the whole pipeline:
+#
+# 1. downloads the public datasets (SciEntsBank, ResumeAtlas, Wikipedia syllabus topics);
+# 2. builds training prompts with the app's own code (`build_datasets.py requests`);
+# 3. a larger teacher model, Qwen3-14B, drafts answers (`teacher.py`, about 1-2 h);
+# 4. the app's own validators keep only correct drafts (`build_datasets.py assemble`);
+# 5. QLoRA-trains Qwen3-4B, measures it against the base model and the app's trained classifier,
+#    and exports `interviewai-qwen3-4b.Q4_K_M.gguf` (`train_qwen.py`, about 1-2 h).
+#
+# Everything is saved to Google Drive (`MyDrive/interviewai_finetune`). If Colab disconnects, run all
+# cells again: finished stages are skipped and unfinished ones resume.
+#
+# On Kaggle: turn on Internet and *GPU T4 x2*; files are kept in `/kaggle/working`.
+#
+# At the end, download the `.gguf` file and on your PC run
+# `python ml/finetune/install_ollama_model.py <path-to-gguf>` (see `backend/ml/finetune/README.md`).
+
+# %%
+REPO = "https://github.com/Ab-Rao001/-AI-Powered-Mock-Interview-and-Candidate-Assessment-.git"
+BRANCH = "main"
+TEACHER = "Qwen/Qwen3-14B-AWQ"     # "Qwen/Qwen3-8B-AWQ" is about twice as fast, slightly weaker
+QUICK_TEST = False                 # True: 40 teacher drafts and a short evaluation, to check the setup first
+
+# %%
+import os
+import subprocess
+import sys
+
+IN_COLAB = "google.colab" in sys.modules
+if IN_COLAB:
+    from google.colab import drive
+    drive.mount("/content/drive")
+    WORK = "/content/drive/MyDrive/interviewai_finetune"
+elif os.path.isdir("/kaggle/working"):
+    WORK = "/kaggle/working/interviewai_finetune"
+else:
+    WORK = os.path.abspath("interviewai_finetune")
+os.makedirs(WORK, exist_ok=True)
+CODE = os.path.join(WORK, "repo")
+BACKEND = os.path.join(CODE, "backend")
+FT = os.path.join(BACKEND, "ml", "finetune")
+ENV = {**os.environ, "ML_ENABLED": "true", "OLLAMA_URL": "", "WHISPER_ENABLED": "false",
+       "HTTP_CONTACT": REPO.removesuffix(".git"), "TEACHER": TEACHER, "PYTHONUNBUFFERED": "1"}
+
+
+def run(*cmd, cwd=BACKEND):
+    """Run a command, streaming its output; stop the notebook if it fails."""
+    print("$", " ".join(cmd), flush=True)
+    process = subprocess.Popen(cmd, cwd=cwd, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in process.stdout:
+        print(line, end="")
+    if process.wait() != 0:
+        raise RuntimeError(f"Command failed ({process.returncode}): {' '.join(cmd)}")
+
+
+def venv(name, *packages, requirements=None):
+    """A separate environment per stage, so the app's, vLLM's and Unsloth's pinned packages never clash."""
+    path = f"/content/{name}" if IN_COLAB else os.path.join("/tmp", name)
+    python = os.path.join(path, "bin", "python")
+    if not os.path.exists(python):
+        # virtualenv bundles pip (Colab's python -m venv can lack ensurepip)
+        run(sys.executable, "-m", "pip", "install", "-q", "virtualenv", cwd="/")
+        run(sys.executable, "-m", "virtualenv", "-q", path, cwd="/")
+        if requirements:
+            run(python, "-m", "pip", "install", "-q", "-r", requirements, cwd="/")
+        if packages:
+            run(python, "-m", "pip", "install", "-q", *packages, cwd="/")
+    return python
+
+
+if os.path.isdir(os.path.join(CODE, ".git")):
+    run("git", "pull", "--ff-only", cwd=CODE)
+else:
+    run("git", "clone", "--depth", "1", "--branch", BRANCH, REPO, CODE, cwd=WORK)
+print("GPU:", subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                             capture_output=True, text=True).stdout.strip() or "none (select a GPU runtime)")
+
+# %% [markdown]
+# ## 1-2. Datasets and training prompts (CPU, ~10 minutes)
+
+# %%
+APP = venv("appenv", requirements=os.path.join(BACKEND, "requirements.txt"))
+data = os.path.join(FT, "data")
+if not os.path.exists(os.path.join(data, "teacher_requests.jsonl")):
+    run(APP, "ml/fetch_data.py")
+    run(APP, "ml/finetune/build_datasets.py", "requests")
+else:
+    print("Training prompts already built.")
+
+# %% [markdown]
+# ## 3. Teacher drafts (GPU, ~1-2 hours; resumes after a disconnect)
+
+# %%
+TEACH = venv("vllmenv", "vllm", "transformers", "accelerate", "bitsandbytes")
+run(TEACH, "ml/finetune/teacher.py", *(["--limit", "40"] if QUICK_TEST else []))
+
+# %% [markdown]
+# ## 4. Keep only drafts that pass the app's checks
+
+# %%
+run(APP, "ml/finetune/build_datasets.py", "assemble")
+
+# %% [markdown]
+# ## 5. Train, evaluate, export (GPU, ~1-2 hours; resumes from checkpoints)
+
+# %%
+TRAIN = venv("unslothenv", "unsloth")
+run(TRAIN, "ml/finetune/train_qwen.py", *(["--eval-limit", "40"] if QUICK_TEST else []))
+
+# %% [markdown]
+# ## Results and download
+
+# %%
+import json
+
+out = os.path.join(FT, "out")
+print(json.dumps(json.load(open(os.path.join(out, "results.json"))), indent=2))
+gguf = os.path.join(out, "interviewai-qwen3-4b.Q4_K_M.gguf")
+print(f"\nModel: {gguf} ({os.path.getsize(gguf) / 1e9:.2f} GB)")
+if IN_COLAB:
+    print("Download it from Google Drive: MyDrive > interviewai_finetune > repo > backend > ml > finetune > out")

@@ -4,9 +4,12 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session, joinedload
 
+from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import AnswerScore, Interview, InterviewResponse, Notification, Question, SupportMessage, User
+from app.ml import models as ml
+from app.services import llm, transcription
 from app.services.assessment import RUBRIC, answer_average
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -165,6 +168,19 @@ def support(body: SupportIn, user: User = Depends(get_current_user), db: Session
     db.add(SupportMessage(user_id=user.id, email=user.email, subject=body.subject.strip(), body=body.body.strip()))
     db.commit()
     return {"message": "Message saved with your account email for follow-up."}
+
+
+@router.get("/ai-status")
+def ai_status(user: User = Depends(get_current_user)):
+    """Which AI components are active, so the UI can say what produced its results."""
+    return {
+        "language_models": llm.local_status(),
+        "cloud_llm": "gemini" if settings.gemini_api_key else "openai" if settings.openai_api_key else None,
+        "speech": transcription.status(),
+        "trained_models": ml.status(),
+        "answer_scorer": "llm" if settings.answer_scorer == "llm" and llm.llm_available("evaluation") else "model",
+        "live_research": {"wikipedia": bool(settings.http_contact), "web_search": bool(settings.tavily_api_key)},
+    }
 
 
 @router.get("/health")

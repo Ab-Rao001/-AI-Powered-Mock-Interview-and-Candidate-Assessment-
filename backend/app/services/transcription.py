@@ -37,6 +37,13 @@ def _load():
     return _model
 
 
+def status() -> dict:
+    """Without loading the model (loading takes seconds)."""
+    folder = settings.ml_cache_dir / "whisper" / f"models--Systran--faster-whisper-{settings.whisper_model}"
+    return {"enabled": settings.whisper_enabled, "model": f"Whisper {settings.whisper_model}",
+            "downloaded": folder.is_dir(), "loaded": _model is not None}
+
+
 def available() -> bool:
     return settings.whisper_enabled and _load() is not None
 

@@ -68,6 +68,7 @@ The weakest categories are broad ones that overlap with others: Management (F1 0
 From the `backend` folder, with the virtual environment active:
 
 1. Download the data into `ml/data/` (git-ignored):
+   - Or run `python ml/fetch_data.py`, which downloads all of them (and the Wikipedia syllabus corpus used for fine-tuning).
    - ResumeAtlas: `ml/data/resume_atlas/train.csv` from `https://huggingface.co/datasets/ahmedheakl/resume-atlas/resolve/main/train.csv`
    - SciEntsBank: the four splits as JSON lines (`train`, `test-ua`, `test-uq`, `test-ud`) in `ml/data/scientsbank/`, each line `{"question", "reference_answer", "student_answer", "label"}`. They can be fetched from the Hugging Face dataset viewer API, e.g. `https://datasets-server.huggingface.co/rows?dataset=nkazi/SciEntsBank&config=default&split=train&offset=0&length=100` (page through `offset`).
 2. `python ml/train_models.py` (about 6 minutes on a laptop CPU: ~2 for the answer models, ~4 for the CV model). It downloads the embedding model into `ml/cache/` on first run, overwrites `app/ml/artifacts/` and rewrites `metrics.json`.

@@ -13,23 +13,35 @@ Qwen3-8B was the first choice, but on this project's target hardware (no NVIDIA 
 4B model already takes 20-60 s per call, so 4B is fine-tuned instead. The pipeline below works for
 8B unchanged (change `BASE` in notebook 2), if a GPU server is available.
 
-## Pipeline
+## Pipeline: one click on Colab
 
-Fine-tuning needs a GPU, so steps 2 and 3 run on a free Colab or Kaggle T4. Steps 1 and 4 run on your PC.
+1. Open [`notebooks/finetune_qwen3.ipynb`](notebooks/finetune_qwen3.ipynb) in Google Colab
+   (File > Open notebook > GitHub, paste the repository URL).
+2. Runtime > Change runtime type > **T4 GPU**, then **Runtime > Run all**. Allow Google Drive access.
+3. Wait about 3-4 hours. Progress is saved to `MyDrive/interviewai_finetune`; if Colab disconnects,
+   run all cells again and it continues. `QUICK_TEST = True` checks the whole setup in ~30 minutes first.
+4. Download `interviewai-qwen3-4b.Q4_K_M.gguf` (about 2.5 GB) from that Drive folder.
+5. On your PC, with Ollama running, from `backend/`:
+   `..\.venv\Scripts\python.exe ml\finetune\install_ollama_model.py <path-to-gguf>`
+6. Set `OLLAMA_MAIN_MODEL=interviewai-qwen3-4b` in `.env` and restart the API. Settings > AI engine
+   then shows "(fine-tuned for InterviewAI)". To undo, set it back to `qwen3:4b`.
 
-```
-1. PC      python ml/finetune/build_datasets.py requests       prompts captured from the app's own code
-2. Colab   notebooks/1_teacher_drafts.ipynb                     Qwen3-14B drafts answers (~1-2 h)
-3a. PC     python ml/finetune/build_datasets.py assemble        the app's validators filter the drafts
-3b. Colab  notebooks/2_finetune_qwen3.ipynb                     QLoRA, evaluation, GGUF export (~1-2 h)
-4. PC      python ml/finetune/install_ollama_model.py <gguf>    ollama create interviewai-qwen3-4b
-```
+The notebook clones this repository and runs these scripts, each in its own environment so the
+app's, vLLM's and Unsloth's pinned packages never clash. They can also be run by hand from `backend/`:
 
-Then set `OLLAMA_MAIN_MODEL=interviewai-qwen3-4b` in `backend/.env` and restart the API. To undo, set it back to `qwen3:4b`.
+| Step | Script | Where |
+| --- | --- | --- |
+| Public datasets (SciEntsBank, ResumeAtlas, Wikipedia syllabus topics) | `ml/fetch_data.py` | CPU |
+| Training prompts captured from the app's own code; held-out sets; baselines | `ml/finetune/build_datasets.py requests` | CPU |
+| Teacher drafts with Qwen3-14B (vLLM, falls back to Transformers; resumable) | `ml/finetune/teacher.py` | GPU |
+| Keep only drafts that pass the app's own validators | `ml/finetune/build_datasets.py assemble` | CPU |
+| QLoRA training, base vs fine-tuned evaluation, GGUF export (resumable) | `ml/finetune/train_qwen.py` | GPU |
+| Install into Ollama with the base model's chat template | `ml/finetune/install_ollama_model.py` | PC |
+| Compare models through Ollama exactly as the app calls them | `ml/finetune/evaluate_ollama.py` | PC |
 
-All commands run from `backend/` with the virtual environment's Python. Step 1 needs the datasets in
-`ml/data/` (see `../README.md`) and `ML_ENABLED=true`. Generated files go to `ml/finetune/data/` (git-ignored).
-If notebooks/*.py are edited, regenerate the .ipynb files with `python ml/finetune/to_ipynb.py`.
+Generated files go to `ml/finetune/data/` and `ml/finetune/out/` (git-ignored). The Wikipedia
+download needs `HTTP_CONTACT` (Wikimedia rejects automated requests without a contact). If
+`notebooks/*.py` is edited, regenerate the notebook with `python ml/finetune/to_ipynb.py`.
 
 ## Where the training targets come from
 
@@ -41,14 +53,15 @@ recorder), so the model is trained on exactly what the app sends. Targets:
 | `evaluation` (score all six criteria) | ~1,300 | **Scores from SciEntsBank's human labels**, via the app's own label-to-rubric mapping (`assessment.model_scores`); comments written by the teacher, told the human label so they agree with it |
 | `feedback` (wording when the trained classifier scored) | ~1,300 | Teacher comments, as above |
 | `follow_up` | ~1,200 | Whether a follow-up is needed: **SciEntsBank label** (correct answers get `null`); the wording: teacher |
-| `questions`, `government_questions` | ~240 | Teacher drafts kept only if every question passes the app's checks (length, duplicates, citations to real `[S#]` labels) |
+| `questions`, `government_questions` | ~500 | Teacher drafts kept only if every question passes the app's checks (length, duplicates, citations to real labels). About 240 role-based setups (every role, category and difficulty; half with research sources as RAG) and 264 syllabus-based ones: study material built from Wikipedia articles on standard CS and Pakistan Affairs / public-administration / economics syllabus topics (99 topics, 11 subjects), with excerpts chosen by the app's own retrieval; syllabus-only questions must cite an `[M#]` excerpt |
 | `cv_analysis` | ~300 | Teacher drafts on ResumeAtlas CVs; a finding or matched requirement is kept only if its evidence is a verbatim CV quote that the embedding check says actually supports the claim |
 
 Every example is tagged with its `source` (`scientsbank-label`, `scientsbank-label+teacher`, `teacher`).
 Teacher-written text is generated data, not human-written; the report and this card say so.
 
-Not covered: syllabus-only question generation (no public dataset of syllabus excerpts with
-questions), and ResumeAtlas CVs are lower-cased without punctuation, unlike real uploads.
+Limits of the data: ResumeAtlas CVs are lower-cased without punctuation, unlike real uploads;
+Wikipedia extracts (about 1,200 characters per topic, CC BY-SA 4.0, source URL kept per record) stand in
+for a candidate's notes, which are usually shorter and less formal.
 
 ## Evaluation
 
@@ -91,6 +104,6 @@ markers in `train_on_responses_only` must then be changed to Gemma's
 
 ## Limits
 
-- The notebooks were written for Colab/Kaggle T4 GPUs and have not been run as part of this repository's tests; library updates (vLLM, Unsloth, TRL) can change their APIs. Each step saves progress so a failed cell can be fixed and re-run.
+- The notebook and GPU scripts were written for Colab/Kaggle T4 GPUs and have not been run here (no GPU); the CPU stages were run on a fresh copy of the repository and produce identical prompts; library updates (vLLM, Unsloth, TRL) can change their APIs. Each step saves progress so a failed cell can be fixed and re-run.
 - The teacher (Qwen3-14B) can be wrong. Validation removes unsupported CV claims and malformed questions, not subtle inaccuracies; read a sample of `train.jsonl` before training.
 - SciEntsBank is school-science answers, not interview answers; held-out scores measure grading skill on short answers, not interview performance.

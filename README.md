@@ -36,6 +36,14 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts\migrate.py
 ```
 
+To start everything at once (Ollama with the local models, the API and the web app, each in its own window):
+
+```powershell
+.\scripts\start-local.ps1
+```
+
+On the first run, add `-PullModels` to download Qwen3-4B and Gemma 3 4B (about 5.5 GB). Settings > AI engine in the app shows which models are active. Or start the parts yourself.
+
 Run the backend in one terminal:
 
 ```powershell
@@ -66,6 +74,7 @@ Open the Vite URL (normally [http://localhost:5173](http://localhost:5173)). Its
 | `ANSWER_SCORER` | `model` (default: trained classifier scores, LLM writes feedback) or `llm` (Qwen scores all criteria; use after a fine-tune that beats the classifier). |
 | `WHISPER_ENABLED`, `WHISPER_MODEL` | Server-side speech recognition for voice answers (faster-whisper `small`, ~480 MB, downloaded on first use). Audio is never stored. |
 | `ML_ENABLED`, `ML_CACHE_DIR` | Local trained models (default on). The embedding model (~90 MB) is downloaded into `backend/ml/cache` on first use; the Docker image includes it. |
+| `HTTP_CONTACT` | Your project URL or an email, sent in the User-Agent of outgoing requests. Wikipedia rejects automated requests without a contact, so live Wikipedia research needs it. |
 | `TAVILY_API_KEY` | Optional live web search for role research, restricted to official/authoritative domains. Without it, research uses Wikipedia (technical roles) and curated references labelled as such. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification, password reset and notification delivery. Required for production startup. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose's local PostgreSQL credentials. |
@@ -86,7 +95,7 @@ The backend runs its own models on the CPU, with no API key: a pretrained senten
 | Module | Model | Approach |
 | --- | --- | --- |
 | CV text extraction | PyMuPDF / python-docx | no AI |
-| CV analysis, interview and government questions, follow-ups, answer feedback/evaluation | Qwen3-4B (Ollama) | fine-tune pipeline in [backend/ml/finetune](backend/ml/finetune/README.md); government questions and role research use retrieved sources (RAG) |
+| CV analysis, syllabus, technical and government questions, follow-ups, answer feedback/evaluation | Qwen3-4B (Ollama) | fine-tuned with a one-click Colab notebook: [backend/ml/finetune](backend/ml/finetune/README.md); government questions and role research use retrieved sources (RAG) |
 | Study-topic grouping, report summaries | Gemma 3 4B (Ollama) | base model, output checked against the document/report |
 | Speech recognition | Whisper small (faster-whisper) | separate model, CPU int8 |
 

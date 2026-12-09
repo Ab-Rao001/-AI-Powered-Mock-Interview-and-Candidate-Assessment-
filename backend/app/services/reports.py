@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.models import AnswerScore, Interview, Notification, Report
+from app.models import AnswerScore, Interview, InterviewResponse, Notification, Question, Report
 from app.services.assessment import RUBRIC, TIPS, answer_average, band, build_assessment, method_summary, score_answer
 from app.services.llm import complete_json, last_model, llm_available
 from app.services.reports_pdf import write_report_pdf
@@ -123,6 +123,24 @@ def _recommendations(interview: Interview, details, topic_scores: dict[str, list
     return recs
 
 
+def _previous_attempt(db: Session, question: Question) -> dict | None:
+    """For a retried question: the most recent earlier scored attempt of the same original question."""
+    if question.is_followup or not question.parent_question_id:
+        return None
+    root = question.parent_question_id
+    earlier = (db.query(Question, Interview).join(Interview, Question.interview_id == Interview.id)
+               .join(InterviewResponse, InterviewResponse.question_id == Question.id)
+               .filter(Interview.user_id == question.interview.user_id, Interview.id != question.interview_id,
+                       Interview.status == "completed", (Question.id == root) | (Question.parent_question_id == root))
+               .all())
+    attempts = [(q, i) for q, i in earlier if q.response and q.response.scores]
+    if not attempts:
+        return None
+    q, i = max(attempts, key=lambda pair: pair[1].completed_at or datetime.min.replace(tzinfo=timezone.utc))
+    return {"average": round(answer_average(q.response.scores[-1]), 1), "answer": q.response.answer_text[:1500],
+            "completed_at": i.completed_at.isoformat() if i.completed_at else None, "attempts": len(attempts)}
+
+
 def complete(db: Session, interview: Interview) -> Report:
     """Score, assess, and save the report for an interview with at least one answer. Caller commits."""
     from app.services import progress
@@ -160,6 +178,7 @@ def complete(db: Session, interview: Interview) -> Report:
             "source_url": question.source_url,
             "is_followup": question.is_followup,
             "average": average,
+            "previous": _previous_attempt(db, question),
             "scores": {name: getattr(score, field) for name, (field, _) in RUBRIC.items()},
             # Flat fields kept for reports and clients created before the six-criterion rubric.
             "relevance": score.relevance,

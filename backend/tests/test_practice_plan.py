@@ -84,7 +84,9 @@ def test_weak_answers_are_queued_retried_and_cleared_when_mastered():
     assert [q["question_text"] for q in retry["questions"]] == [first["question_text"]]
     assert retry["questions"][0]["parent_question_id"] == first["id"]
 
-    run_interview(headers, retry, ["A structured answer with an example and the trade-offs involved."])
+    done = run_interview(headers, retry, ["A structured answer with an example and the trade-offs involved."])
+    retried = client.get(f"/api/interviews/reports/{done['report_id']}", headers=headers).json()["answers"][0]
+    assert retried["previous"]["average"] == 30.0 and retried["previous"]["answer"] == "It depends on the situation."
     set_score(retry["questions"][0]["id"], 82)
     plan = client.get("/api/practice-plan", headers=headers).json()
     assert plan["retry_queue"] == []

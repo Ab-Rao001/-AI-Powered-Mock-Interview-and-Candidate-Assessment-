@@ -21,6 +21,10 @@ os.environ.update(
         # Trained models are exercised in test_ml.py; elsewhere tests cover the fallbacks deterministically.
         "ML_ENABLED": "false",
         "OLLAMA_URL": "",
+        # Tests run with the shipped defaults, whatever this machine's .env selects (e.g. a fine-tuned model).
+        "OLLAMA_MAIN_MODEL": "qwen3:4b",
+        "OLLAMA_LIGHT_MODEL": "gemma3:4b",
+        "ANSWER_SCORER": "model",
         "WHISPER_ENABLED": "false",
         "SMTP_HOST": "",
         "SMTP_USER": "",

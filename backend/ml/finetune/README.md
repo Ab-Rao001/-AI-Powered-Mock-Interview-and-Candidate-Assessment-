@@ -93,6 +93,36 @@ classifier; otherwise the classifier keeps scoring and the fine-tuned model writ
 On the PC, `python ml/finetune/evaluate_ollama.py --model <name> --limit 40` repeats the check through
 Ollama exactly as the app calls it (JSON schema, sampling), for the base and the fine-tuned model.
 
+### Results of the run (2026-12-09, Colab T4)
+
+The teacher drafted all 2,604 requests; 4,537 examples passed the app's checks (all fit in 4,096 tokens)
+and 4,400 were used for one epoch of QLoRA (rank 16), the rest held out for loss; the final logged
+training loss was about 0.37. Measured by `train_qwen.py` on the held-out sets (240 answers, 200
+follow-up decisions; training-format prompts, greedy decoding):
+
+| Held-out measure | Trained classifier | Base Qwen3-4B | Fine-tuned Qwen3-4B |
+| --- | --- | --- | --- |
+| Answer verdict macro-F1 | 0.455 | 0.571 | **0.605** |
+| Content-criteria score error (MAE, lower is better) | 18.6 | 19.8 | **14.7** |
+| Follow-up needed? accuracy | **0.79** | 0.57 | 0.57 |
+
+Repeated on the laptop with the exported `Q4_K_M` GGUF through Ollama, exactly as the app calls it
+(`evaluate_ollama.py --limit 60`, first 60 + 60 held-out rows, CPU):
+
+| Same 60 + 60 rows | Fine-tuned Qwen3-4B (Ollama) | Trained models |
+| --- | --- | --- |
+| Content-criteria score error (MAE) | **16.9** | 19.2 |
+| Answer verdict macro-F1 | **0.586** | 0.515 |
+| Follow-up needed? accuracy | 0.633 | **0.80** |
+| Time per call (CPU) | 12.5 s | under 0.1 s |
+
+Decision: the fine-tuned model scores answers better than the classifier in both measurements, so this
+installation uses `OLLAMA_MAIN_MODEL=interviewai-qwen3-4b` and `ANSWER_SCORER=llm`. It is no better than
+the base model at deciding whether a follow-up is needed, so that decision stays with the trained
+follow-up model (the app already uses it whenever a question has key points). An earlier 20-row check on
+the laptop favoured the classifier (MAE 14.9 vs 17.6); 20 rows is too few to decide, which is why the
+60-row run was made. All of these are school-science answers, not interview answers.
+
 ## Gemma 3 4B
 
 Topic grouping runs only when a document has no subject headings; its output is filtered to topics
@@ -104,6 +134,6 @@ markers in `train_on_responses_only` must then be changed to Gemma's
 
 ## Limits
 
-- The notebook and GPU scripts were written for Colab/Kaggle T4 GPUs and have not been run here (no GPU); the CPU stages were run on a fresh copy of the repository and produce identical prompts; library updates (vLLM, Unsloth, TRL) can change their APIs. Each step saves progress so a failed cell can be fixed and re-run.
+- The notebook was run end to end on a Colab T4 on 2026-12-09 (about 3 hours of GPU time: teacher drafts 1.6 h; training, evaluation and GGUF export 1.4 h); library updates (vLLM, Unsloth, TRL) can change their APIs. Each step saves progress so a failed cell can be fixed and re-run.
 - The teacher (Qwen3-14B) can be wrong. Validation removes unsupported CV claims and malformed questions, not subtle inaccuracies; read a sample of `train.jsonl` before training.
 - SciEntsBank is school-science answers, not interview answers; held-out scores measure grading skill on short answers, not interview performance.

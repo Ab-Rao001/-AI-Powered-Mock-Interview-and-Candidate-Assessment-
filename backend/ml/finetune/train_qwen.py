@@ -13,10 +13,15 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DATA, OUT = HERE / "data", HERE / "out"
+# Scratch work happens on local disk: Unsloth copies the tokenizer into a cache folder under the current directory
+# and builds llama.cpp there, and a network mount such as Google Drive can show a just-written file as empty
+# (json.decoder.JSONDecodeError while loading the tokenizer). Results, checkpoints and the model still go to OUT.
+WORK = Path(os.environ.get("FT_WORK_DIR") or tempfile.gettempdir()) / "interviewai_train"
 CONTENT = ["relevance", "accuracy", "completeness", "subject_knowledge"]
 
 
@@ -96,7 +101,8 @@ def main() -> None:
     parser.add_argument("--quant", default="q4_k_m")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    os.chdir(OUT)
+    WORK.mkdir(parents=True, exist_ok=True)
+    os.chdir(WORK)
 
     import torch
     from unsloth import FastLanguageModel
@@ -166,15 +172,15 @@ def main() -> None:
             args=SFTConfig(dataset_text_field="text", per_device_train_batch_size=2, gradient_accumulation_steps=8,
                            num_train_epochs=args.epochs, learning_rate=args.lr, warmup_ratio=0.05, lr_scheduler_type="cosine",
                            weight_decay=0.01, optim="adamw_8bit", logging_steps=10, seed=42, report_to="none",
-                           output_dir="checkpoints", save_strategy="steps", save_steps=50, save_total_limit=2),
+                           output_dir=str(OUT / "checkpoints"), save_strategy="steps", save_steps=50, save_total_limit=2),
         )
         # Learn only the assistant replies, not the prompts.
         trainer = train_on_responses_only(trainer, instruction_part="<|im_start|>user\n", response_part="<|im_start|>assistant\n")
-        stats = trainer.train(resume_from_checkpoint=bool(glob.glob("checkpoints/checkpoint-*")))
+        stats = trainer.train(resume_from_checkpoint=bool(glob.glob(str(OUT / "checkpoints" / "checkpoint-*"))))
         results["training"] = {"examples": len(split["train"]), "epochs": args.epochs, "train_loss": round(stats.training_loss, 4),
                                "held_out_loss": round(trainer.evaluate()["eval_loss"], 4)}
-        model.save_pretrained("lora_adapter")
-        tok.save_pretrained("lora_adapter")
+        model.save_pretrained(str(OUT / "lora_adapter"))
+        tok.save_pretrained(str(OUT / "lora_adapter"))
         save_results()
 
     if "fine_tuned" not in results:

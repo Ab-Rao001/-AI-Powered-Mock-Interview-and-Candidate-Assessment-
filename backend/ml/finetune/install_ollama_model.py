@@ -2,7 +2,7 @@
 
 Usage, from backend/ (Ollama must be running):
   python ml/finetune/install_ollama_model.py E:\\Downloads\\interviewai-qwen3-4b.Q4_K_M.gguf
-Then set OLLAMA_MAIN_MODEL=interviewai-qwen3-4b in backend/.env and restart the API.
+Then set OLLAMA_MAIN_MODEL=interviewai-qwen3-4b in .env (project root) and restart the API.
 """
 import argparse
 import os
@@ -41,7 +41,7 @@ def main() -> None:
     print(f"Wrote {path}")
     env = {**os.environ, "OLLAMA_HOST": settings.ollama_url.removeprefix("http://").removeprefix("https://")}
     subprocess.run([args.ollama, "create", args.name, "-f", str(path)], check=True, env=env)
-    print(f"\nInstalled. Set OLLAMA_MAIN_MODEL={args.name} in backend/.env, restart the API, then compare:\n"
+    print(f"\nInstalled. Set OLLAMA_MAIN_MODEL={args.name} in .env (project root), restart the API, then compare:\n"
           f"  python ml/finetune/evaluate_ollama.py --model {args.base} --limit 40\n"
           f"  python ml/finetune/evaluate_ollama.py --model {args.name} --limit 40")
 

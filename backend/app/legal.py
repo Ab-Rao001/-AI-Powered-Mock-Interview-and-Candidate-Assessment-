@@ -24,6 +24,7 @@ def legal_facts() -> dict:
         "local_ai": bool(settings.ollama_url),
         "cloud_ai": cloud_ai,
         "web_search": bool(settings.tavily_api_key),
+        "news_feeds": settings.news_feeds_enabled,
         "captcha": bool(settings.captcha_required and settings.turnstile_site_key),
         "email": mail.configured(),
     }

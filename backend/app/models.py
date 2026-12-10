@@ -224,6 +224,8 @@ class Question(Base):
     reference_points: Mapped[str] = mapped_column(Text, default="")
     source_title: Mapped[str] = mapped_column(String(255), default="")
     source_url: Mapped[str] = mapped_column(Text, default="")
+    # The facts of the report a current-affairs question was written from; the answer is assessed against them.
+    source_excerpt: Mapped[str] = mapped_column(Text, default="")
     is_followup: Mapped[bool] = mapped_column(Boolean, default=False)
     parent_question_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     is_coding: Mapped[bool] = mapped_column(Boolean, default=False)

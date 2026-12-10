@@ -2,10 +2,15 @@
 
   python ml/finetune/train_qwen.py                     # everything; each stage is skipped if already done
   python ml/finetune/train_qwen.py --eval-limit 60     # quicker evaluation
+  python ml/finetune/train_qwen.py --train ml/finetune/data/train_update.jsonl \
+      --init-adapter ml/finetune/out/lora_adapter --out ml/finetune/out/update --lr 5e-5
+                                                       # update: continue from the last fine-tune on new data
 
-Needs (from build_datasets.py): train.jsonl, eval_evaluation.jsonl, eval_follow_up.jsonl, baselines.json.
-Writes to ml/finetune/out/: results.json, lora_adapter/, checkpoints/ and interviewai-qwen3-4b.Q4_K_M.gguf.
-Re-running resumes from the last checkpoint and skips finished stages.
+Needs (from build_datasets.py): train.jsonl, eval_evaluation.jsonl, eval_follow_up.jsonl, baselines.json, and
+eval_news.jsonl when current-affairs data was built.
+Writes to ml/finetune/out/ (or --out): results.json, lora_adapter/, checkpoints/ and interviewai-qwen3-4b.Q4_K_M.gguf.
+Re-running resumes from the last checkpoint and skips finished stages. An update measures the previous fine-tune
+("previous") instead of the base model, so the results show what the new data changed.
 """
 import argparse
 import glob
@@ -90,6 +95,7 @@ def recommendation(results: dict) -> str:
 
 # ---------------------------------------------------------- GPU stages
 def main() -> None:
+    global OUT
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="unsloth/Qwen3-4B", help="same weights as Ollama's qwen3:4b")
     parser.add_argument("--name", default="interviewai-qwen3-4b")
@@ -99,7 +105,14 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--eval-limit", type=int, default=0, help="0 = all held-out rows")
     parser.add_argument("--quant", default="q4_k_m")
+    parser.add_argument("--train", type=Path, default=DATA / "train.jsonl")
+    parser.add_argument("--out", type=Path, default=OUT)
+    parser.add_argument("--init-adapter", type=Path, default=None, help="continue from this LoRA adapter (an update run)")
     args = parser.parse_args()
+    OUT = args.out.resolve()
+    train_path, init_adapter = args.train.resolve(), args.init_adapter.resolve() if args.init_adapter else None
+    if init_adapter and not (init_adapter / "adapter_model.safetensors").exists():
+        raise SystemExit(f"No adapter in {init_adapter}: run the full fine-tune first.")
     OUT.mkdir(parents=True, exist_ok=True)
     WORK.mkdir(parents=True, exist_ok=True)
     os.chdir(WORK)
@@ -110,6 +123,7 @@ def main() -> None:
     limit = args.eval_limit or None
     eval_rows = read_jsonl(DATA / "eval_evaluation.jsonl")[:limit]
     follow_rows = read_jsonl(DATA / "eval_follow_up.jsonl")[:limit]
+    news_rows = read_jsonl(DATA / "eval_news.jsonl")[:limit] if (DATA / "eval_news.jsonl").exists() else []
     results_path = OUT / "results.json"
     results = json.loads(results_path.read_text()) if results_path.exists() else {
         "trained_classifier": json.loads((DATA / "baselines.json").read_text())["trained_classifier_on_held_out"]}
@@ -137,10 +151,14 @@ def main() -> None:
         evaluation = [parse_json(t) for t in generate(net, eval_rows, 450)]
         follow = [parse_json(t) for t in generate(net, follow_rows, 120)]
         decisions = [None if not isinstance(f, dict) else len(str(f.get("follow_up") or "").strip()) > 8 for f in follow]
-        return {"evaluation": score_predictions([(r["gold"], p, r["label"]) for r, p in zip(eval_rows, evaluation)]),
+        measured = {}
+        if news_rows:  # answers to current-affairs questions on reports never trained on
+            news = [parse_json(t) for t in generate(net, news_rows, 450)]
+            measured["news_evaluation"] = score_predictions([(r["gold"], p, r["label"]) for r, p in zip(news_rows, news)])
+        return {**measured, "evaluation": score_predictions([(r["gold"], p, r["label"]) for r, p in zip(eval_rows, evaluation)]),
                 "follow_up": decision_accuracy([(r["needs_follow_up"], d) for r, d in zip(follow_rows, decisions)])}
 
-    if "base" not in results:
+    if "base" not in results and not init_adapter:
         print("Measuring the base model on held-out data", flush=True)
         results["base"] = measure(model)
         save_results()
@@ -155,13 +173,21 @@ def main() -> None:
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
         use_gradient_checkpointing="unsloth",
     )
+    from peft import set_peft_model_state_dict
+    from safetensors.torch import load_file
     if (OUT / "lora_adapter" / "adapter_model.safetensors").exists() and "training" in results:
-        from peft import set_peft_model_state_dict
-        from safetensors.torch import load_file
         set_peft_model_state_dict(model, load_file(str(OUT / "lora_adapter" / "adapter_model.safetensors")))
         print("Loaded the trained adapter", flush=True)
     else:
-        rows = read_jsonl(DATA / "train.jsonl")
+        if init_adapter:
+            set_peft_model_state_dict(model, load_file(str(init_adapter / "adapter_model.safetensors")))
+            print(f"Continuing from {init_adapter}", flush=True)
+            if "previous" not in results:
+                print("Measuring the previous fine-tune on held-out data", flush=True)
+                results["previous"] = measure(model)
+                save_results()
+            FastLanguageModel.for_training(model)
+        rows = read_jsonl(train_path)
         texts = [tok.apply_chat_template(r["messages"], tokenize=False, enable_thinking=False) for r in rows]
         texts = [t for t in texts if len(tok(t, add_special_tokens=False)["input_ids"]) <= args.max_len]
         print(f"{len(texts)} of {len(rows)} examples fit in {args.max_len} tokens", flush=True)
@@ -177,7 +203,8 @@ def main() -> None:
         # Learn only the assistant replies, not the prompts.
         trainer = train_on_responses_only(trainer, instruction_part="<|im_start|>user\n", response_part="<|im_start|>assistant\n")
         stats = trainer.train(resume_from_checkpoint=bool(glob.glob(str(OUT / "checkpoints" / "checkpoint-*"))))
-        results["training"] = {"examples": len(split["train"]), "epochs": args.epochs, "train_loss": round(stats.training_loss, 4),
+        results["training"] = {"data": train_path.name, "continued_from": str(init_adapter or ""),
+                               "examples": len(split["train"]), "epochs": args.epochs, "train_loss": round(stats.training_loss, 4),
                                "held_out_loss": round(trainer.evaluate()["eval_loss"], 4)}
         model.save_pretrained(str(OUT / "lora_adapter"))
         tok.save_pretrained(str(OUT / "lora_adapter"))

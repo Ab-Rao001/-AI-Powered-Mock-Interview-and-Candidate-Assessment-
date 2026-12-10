@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     whisper_enabled: bool = True
     # Optional live web search for role research. Off unless a key is configured.
     tavily_api_key: str = ""
+    # Recent Pakistan news for current-affairs questions in government interviews, read from the RSS feeds of trusted
+    # news organisations (app/services/news.py). Free, no key. Set to false to turn it off.
+    news_feeds_enabled: bool = True
     # Local trained models (app/ml). The embedding model is fetched once into ml_cache_dir.
     ml_enabled: bool = True
     ml_cache_dir: Path = BASE_DIR / "ml" / "cache"

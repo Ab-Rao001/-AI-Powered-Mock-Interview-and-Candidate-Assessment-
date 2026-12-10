@@ -37,9 +37,11 @@ os.environ.update(
 
 @pytest.fixture(autouse=True)
 def disable_external_research(monkeypatch):
-    from app.services import research
+    from app.services import news, research
 
     monkeypatch.setattr(research, "fetch_wikipedia", lambda _role_name: None)
+    monkeypatch.setattr(news, "_fetch", lambda _feed: [])  # no news feeds are read during tests
+    news._cache.update(at=0.0, items=[])
 
 
 @pytest.fixture(scope="session", autouse=True)

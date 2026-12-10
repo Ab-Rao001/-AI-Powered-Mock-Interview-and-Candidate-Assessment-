@@ -40,7 +40,7 @@ function Privacy({ facts }) {
     <h2>3. How we use it</h2>
     <ul>
       <li>To provide the service you ask for: writing interview questions, scoring and explaining your answers, analysing your CV against a role, building reports and your practice plan.</li>
-      <li>To research a role, we send only the role’s name (never your personal data) to Wikipedia{facts.web_search ? ' and a web search service' : ''}.</li>
+      <li>To research a role, we send only the role’s name (never your personal data) to Wikipedia{facts.web_search ? ' and a web search service' : ''}.{facts.news_feeds && ' For current-affairs questions we read the public news feeds of APP, Dawn, Business Recorder and The Express Tribune; nothing about you is sent to them.'}</li>
       <li>To send account emails{facts.email ? '' : ' (when email is set up)'}: address verification, password resets, and reminders or report notices if you leave email notifications on.</li>
       <li>To keep accounts safe: sign-in limits, {facts.captcha ? 'bot checks, ' : ''}and a log of administrators’ actions.</li>
     </ul>

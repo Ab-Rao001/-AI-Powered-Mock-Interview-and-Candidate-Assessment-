@@ -15,6 +15,12 @@
 # Everything is saved to Google Drive (`MyDrive/interviewai_finetune`). If Colab disconnects, run all
 # cells again: finished stages are skipped and unfinished ones resume.
 #
+# **Current-affairs update** (`UPDATE = True`, about 2 hours): when this Drive folder already holds a finished
+# fine-tune, only the new current-affairs data is drafted and trained, continuing from that model with a replay of
+# its old data. The model learns the skill (questions from the dated reports it is given, answers judged against
+# the reported facts), not the news itself: the app reads fresh news at run time. Without a previous fine-tune
+# the full pipeline runs, and it includes the current-affairs data.
+#
 # On Kaggle: turn on Internet and *GPU T4 x2*; files are kept in `/kaggle/working`.
 #
 # At the end, download the `.gguf` file and on your PC run
@@ -25,6 +31,7 @@ REPO = "https://github.com/Ab-Rao001/-AI-Powered-Mock-Interview-and-Candidate-As
 BRANCH = "main"
 TEACHER = "Qwen/Qwen3-14B-AWQ"     # "Qwen/Qwen3-8B-AWQ" is about twice as fast, slightly weaker
 QUICK_TEST = False                 # True: 40 teacher drafts and a short evaluation, to check the setup first
+UPDATE = True                      # True: add current-affairs training to the fine-tune already in this Drive folder
 
 # %%
 import os
@@ -79,6 +86,31 @@ else:
     run("git", "clone", "--depth", "1", "--branch", BRANCH, REPO, CODE, cwd=WORK)
 print("GPU:", subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
                              capture_output=True, text=True).stdout.strip() or "none (select a GPU runtime)")
+PREVIOUS = os.path.join(FT, "out", "lora_adapter", "adapter_model.safetensors")
+MODE = "update" if UPDATE and os.path.exists(PREVIOUS) and os.path.exists(os.path.join(FT, "data", "train.jsonl")) else "full"
+print("Mode:", MODE, "(continuing from the previous fine-tune)" if MODE == "update" else "(the whole pipeline)")
+
+# %% [markdown]
+# ## Current-affairs update (only when MODE is "update")
+#
+# Builds dated Pakistan reports (Wikipedia's "YEAR in Pakistan" with each event's cited report, plus today's news
+# feeds), question-writing setups and four-answer sets; the teacher drafts them; the app's checks keep the good ones;
+# then training continues from the previous adapter. The updated model is written to `out/update/`.
+
+# %%
+if MODE == "update":
+    APP = venv("appenv", requirements=os.path.join(BACKEND, "requirements.txt"))
+    if not os.path.exists(os.path.join(FT, "data", "news_requests.jsonl")):
+        run(APP, "ml/finetune/build_datasets.py", "news-requests")
+    TEACH = venv("vllmenv", "vllm", "transformers", "accelerate", "bitsandbytes")
+    run(TEACH, "ml/finetune/teacher.py", "--requests", "ml/finetune/data/news_requests.jsonl",
+        "--outputs", "ml/finetune/data/news_teacher_outputs.jsonl", *(["--limit", "40"] if QUICK_TEST else []))
+    run(APP, "ml/finetune/build_datasets.py", "assemble", "--requests", "ml/finetune/data/news_requests.jsonl",
+        "--teacher", "ml/finetune/data/news_teacher_outputs.jsonl", "--update")
+    TRAIN = venv("unslothenv", "unsloth")
+    run(TRAIN, "ml/finetune/train_qwen.py", "--train", "ml/finetune/data/train_update.jsonl",
+        "--init-adapter", "ml/finetune/out/lora_adapter", "--out", "ml/finetune/out/update", "--lr", "5e-5",
+        *(["--eval-limit", "40"] if QUICK_TEST else []))
 
 # %% [markdown]
 # ## 1-2. Datasets and training prompts (CPU, ~10 minutes)
@@ -86,7 +118,9 @@ print("GPU:", subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--
 # %%
 APP = venv("appenv", requirements=os.path.join(BACKEND, "requirements.txt"))
 data = os.path.join(FT, "data")
-if not os.path.exists(os.path.join(data, "teacher_requests.jsonl")):
+if MODE == "update":
+    print("Skipped: this run updates the previous fine-tune.")
+elif not os.path.exists(os.path.join(data, "teacher_requests.jsonl")):
     run(APP, "ml/fetch_data.py")
     run(APP, "ml/finetune/build_datasets.py", "requests")
 else:
@@ -96,21 +130,24 @@ else:
 # ## 3. Teacher drafts (GPU, ~1-2 hours; resumes after a disconnect)
 
 # %%
-TEACH = venv("vllmenv", "vllm", "transformers", "accelerate", "bitsandbytes")
-run(TEACH, "ml/finetune/teacher.py", *(["--limit", "40"] if QUICK_TEST else []))
+if MODE == "full":
+    TEACH = venv("vllmenv", "vllm", "transformers", "accelerate", "bitsandbytes")
+    run(TEACH, "ml/finetune/teacher.py", *(["--limit", "40"] if QUICK_TEST else []))
 
 # %% [markdown]
 # ## 4. Keep only drafts that pass the app's checks
 
 # %%
-run(APP, "ml/finetune/build_datasets.py", "assemble")
+if MODE == "full":
+    run(APP, "ml/finetune/build_datasets.py", "assemble")
 
 # %% [markdown]
 # ## 5. Train, evaluate, export (GPU, ~1-2 hours; resumes from checkpoints)
 
 # %%
-TRAIN = venv("unslothenv", "unsloth")
-run(TRAIN, "ml/finetune/train_qwen.py", *(["--eval-limit", "40"] if QUICK_TEST else []))
+if MODE == "full":
+    TRAIN = venv("unslothenv", "unsloth")
+    run(TRAIN, "ml/finetune/train_qwen.py", *(["--eval-limit", "40"] if QUICK_TEST else []))
 
 # %% [markdown]
 # ## Results and download
@@ -118,9 +155,10 @@ run(TRAIN, "ml/finetune/train_qwen.py", *(["--eval-limit", "40"] if QUICK_TEST e
 # %%
 import json
 
-out = os.path.join(FT, "out")
+out = os.path.join(FT, "out", "update") if MODE == "update" else os.path.join(FT, "out")
 print(json.dumps(json.load(open(os.path.join(out, "results.json"))), indent=2))
 gguf = os.path.join(out, "interviewai-qwen3-4b.Q4_K_M.gguf")
 print(f"\nModel: {gguf} ({os.path.getsize(gguf) / 1e9:.2f} GB)")
 if IN_COLAB:
-    print("Download it from Google Drive: MyDrive > interviewai_finetune > repo > backend > ml > finetune > out")
+    print("Download it from Google Drive: MyDrive > interviewai_finetune > repo > backend > ml > finetune > "
+          + ("out > update" if MODE == "update" else "out"))

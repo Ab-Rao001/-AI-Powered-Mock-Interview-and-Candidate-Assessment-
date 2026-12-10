@@ -19,16 +19,33 @@ Usage, from backend/:
   (Colab: 1_teacher_drafts.ipynb turns teacher_requests.jsonl into teacher_outputs.jsonl)
   python ml/finetune/build_datasets.py assemble --teacher ml/finetune/data/teacher_outputs.jsonl
       -> ml/finetune/data/train.jsonl and stats.json (upload with eval_*.jsonl to 2_finetune_qwen3.ipynb)
+
+Current affairs (included in ``requests``; on its own for an update of an existing fine-tune):
+  python ml/finetune/build_datasets.py news-requests
+      -> news_items.jsonl (dated Pakistan events: Wikipedia's "YEAR in Pakistan", CC BY-SA 4.0, each with the
+         headline, publisher and link of the report it cites, plus today's items from the app's news feeds)
+         and news_requests.jsonl (question-writing setups with 3-5 reports; four-answer sets per report)
+  python ml/finetune/build_datasets.py assemble --requests ml/finetune/data/news_requests.jsonl \
+      --teacher ml/finetune/data/news_teacher_outputs.jsonl --update
+      -> train_update.jsonl (new examples plus a replay sample of train.jsonl) and eval_news.jsonl
+
+The model is taught the skill, not the news: questions come from whatever reports the prompt gives it, and answers
+are judged against the reported facts. The facts themselves come from the live feeds at run time (app/services/news.py).
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import html
 import json
 import random
+import re
 import sys
+import zlib
 from collections import Counter
+from datetime import date
 from pathlib import Path
+from urllib.parse import urlparse
 from types import SimpleNamespace as NS
 from unittest import mock
 
@@ -38,8 +55,8 @@ sys.path.insert(0, str(BACKEND))
 from app.config import settings  # noqa: E402
 from app.data.roles import ROLES  # noqa: E402
 from app.ml import models as ml  # noqa: E402
-from app.services import assessment, cv_analysis, llm, questions, research  # noqa: E402
-from app.services.retrieval import normalise, quote_in_text  # noqa: E402
+from app.services import assessment, cv_analysis, llm, news, questions, research  # noqa: E402
+from app.services.retrieval import normalise, quote_in_text, tokens  # noqa: E402
 
 DATA = BACKEND / "ml" / "data"
 OUT = BACKEND / "ml" / "finetune" / "data"
@@ -102,7 +119,10 @@ def gold_scores(row) -> dict:
 def evaluation_prompts(row, category="Syllabus") -> dict:
     """Capture the app's evaluation (LLM scores everything) and feedback (trained model scored) prompts."""
     question, response = _qa(row)
-    onehot = {label: float(label == row["label"]) for label in LABELS}
+    return _evaluation_prompts_for(question, response, {label: float(label == row["label"]) for label in LABELS}, category)
+
+
+def _evaluation_prompts_for(question, response, onehot: dict, category: str) -> dict:
     rec = Recorder()
     with mock.patch.object(assessment, "complete_json", rec), mock.patch.object(assessment, "llm_available", lambda *_: True), \
             mock.patch.object(settings, "answer_scorer", "llm"):
@@ -140,7 +160,7 @@ def _curated(role) -> list:
 
 
 def _question_request(requests: list, item: dict, interview_type: str, difficulty: str, count: int, sources: list,
-                      excerpts: list | None = None, syllabus_title: str = "", question_source: str = "role") -> None:
+                      excerpts: list | None = None, syllabus_title: str = "", question_source: str = "role", news: int = 0) -> None:
     """Capture the app's question prompt for one interview setup and queue it for the teacher."""
     role = _role(item)
     interview = NS(id="i", interview_type=interview_type, difficulty=difficulty, duration_minutes=15,
@@ -148,12 +168,12 @@ def _question_request(requests: list, item: dict, interview_type: str, difficult
     syllabus = NS(title=syllabus_title) if excerpts else None
     rec = Recorder()
     with mock.patch.object(questions, "complete_json", rec):
-        questions._from_llm(role, interview, None, syllabus, sources, excerpts or [], count)
+        questions._from_llm(role, interview, None, syllabus, sources, excerpts or [], count, news)
     requests.append({
         "id": f"q-{len(requests)}", "kind": "questions", "teacher": {**rec.calls[0], "max_tokens": 1400},
         "meta": {"role": item, "interview_type": interview_type, "difficulty": difficulty, "count": count,
                  "sources": [vars(s) for s in sources], "excerpts": excerpts or [], "syllabus_title": syllabus_title,
-                 "question_source": question_source},
+                 "question_source": question_source, "news": news},
     })
 
 
@@ -317,6 +337,8 @@ def build_requests() -> None:
     requests += syllabus_question_requests(rng)
     print("CV prompts", flush=True)
     requests += cv_requests(rng)
+    print("Current-affairs prompts", flush=True)
+    requests += news_requests(news_corpus(), rng)
 
     # Held-out sets: unseen questions (test-uq), never used for training.
     held = scientsbank("test-uq")
@@ -348,6 +370,237 @@ def build_requests() -> None:
     (OUT / "baselines.json").write_text(json.dumps({"trained_classifier_on_held_out": baselines}, indent=2), encoding="utf-8")
     print(json.dumps({"teacher_requests": Counter(r["kind"] for r in requests), "direct": len(direct),
                       "eval_evaluation": len(evaluation_eval), "eval_follow_up": len(follow_eval), "baselines": baselines}, indent=2))
+
+
+# ----------------------------------------------------------------- current affairs
+NEWS_YEARS = (2020, 2021, 2022, 2023, 2024, 2025, 2026)
+NEWS_HELD_OUT_PERCENT = 15          # reports kept out of training (by link), for measuring answers on unseen news
+N_NEWS_QUESTION_SETUPS = 240
+N_NEWS_ANSWER_SETS = 160            # four answers each
+N_NEWS_ANSWER_SETS_HELD_OUT = 40
+N_REPLAY = 1200                     # old examples mixed into an update, so the model keeps what it learned
+NEWS_TYPES = ["Current Affairs", "Government", "Pakistan Affairs", "General Knowledge", "Role knowledge", "Mixed"]
+NEWS_ANSWER_LABELS = {"correct": "correct", "partial": "partially_correct_incomplete", "contradicts": "contradictory",
+                      "off_topic": "irrelevant"}
+GENERIC_NEWS_WORDS = set(tokens("Pakistan Pakistani government federal provincial country national policy minister said year "
+                                 "official officials report reported people new"))
+MONTHS = {m: i for i, m in enumerate(["January", "February", "March", "April", "May", "June", "July", "August",
+                                      "September", "October", "November", "December"], 1)}
+DATE_LEAD = re.compile(r"^(?:(\d{1,2})\s+([A-Z][a-z]+)|([A-Z][a-z]+)\s+(\d{1,2}))\s*(?:–|—|-|&ndash;|\{\{ndash\}\})\s*")
+# The evaluation instructions gained one clause for reported facts; old examples are refreshed to match the app.
+OLD_EVALUATION_RULE = "Judge only the answer text against the question and key points. Do not infer personality, emotion, honesty, or "
+NEW_EVALUATION_RULE = ("Judge only the answer text against the question and key points (and the reported facts, when given: they are "
+                       "current, so do not mark an answer wrong for agreeing with them). Do not infer personality, emotion, honesty, or ")
+
+
+def _wiki_clean(text: str) -> str:
+    text = re.sub(r"<ref[^>]*/>", "", text)
+    text = re.sub(r"<ref[^>]*>.*?</ref>", "", text, flags=re.S)
+    for _ in range(3):
+        text = re.sub(r"\{\{[^{}]*\}\}", "", text)
+    text = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", text)
+    text = re.sub(r"\[https?://\S+ ([^\]]+)\]", r"\1", text)
+    text = re.sub(r"'{2,}|<[^>]+>", "", text)
+    return " ".join(html.unescape(text).split())
+
+
+def _citation(raw: str) -> dict | None:
+    """The first cited news report of a Wikipedia event: its headline, publisher and link."""
+    for cite in re.findall(r"<ref[^>/]*>(.*?)</ref>", raw, flags=re.S):
+        fields = {k.lower(): v.strip() for k, v in re.findall(r"\|\s*([A-Za-z-]+)\s*=\s*([^|}]*)", cite)}
+        url, title = fields.get("url", ""), _wiki_clean(fields.get("title", ""))
+        publisher = _wiki_clean(fields.get("website") or fields.get("work") or fields.get("newspaper") or fields.get("publisher") or "")
+        if url.startswith("http") and len(title) > 10:
+            return {"url": url, "title": title, "publisher": publisher or (urlparse(url).hostname or "").removeprefix("www.")}
+    return None
+
+
+def wikipedia_events(year: int) -> list[dict]:
+    """Dated events from Wikipedia's "<year> in Pakistan" (CC BY-SA 4.0), each with the report it cites."""
+    import httpx
+
+    page = f"{year}_in_Pakistan"
+    response = httpx.get("https://en.wikipedia.org/w/api.php", headers={"User-Agent": research.user_agent()}, timeout=30,
+                         params={"action": "parse", "page": page, "prop": "wikitext", "format": "json", "formatversion": 2})
+    response.raise_for_status()
+    text = response.json()["parse"]["wikitext"]
+    start = re.search(r"^==\s*Events\s*==\s*$", text, re.M)
+    if not start:
+        return []
+    end = re.search(r"^==[^=].*==\s*$", text[start.end():], re.M)
+    body = text[start.end(): start.end() + end.start()] if end else text[start.end():]
+    month = day = None
+    out = []
+    for line in body.splitlines():
+        heading = re.match(r"^===\s*([A-Za-z]+)\s*===", line)
+        if heading:
+            month, day = MONTHS.get(heading.group(1).title()), None
+            continue
+        bullet = re.match(r"^(\*+)\s*(.*)$", line)
+        if not bullet or not month:
+            continue
+        raw = bullet.group(2)
+        lead = DATE_LEAD.match(raw)
+        if lead:
+            month = MONTHS.get(lead.group(2) or lead.group(3), month)
+            day = int(lead.group(1) or lead.group(4))
+            raw = raw[lead.end():]
+        elif len(bullet.group(1)) == 1:
+            day = None  # a top-level event without a date
+        citation, sentence = _citation(raw), _wiki_clean(raw)
+        if not day or not citation or len(sentence) < 40 or news.SKIP.search(sentence):
+            continue
+        try:
+            when = date(year, month, day)
+        except ValueError:
+            continue
+        out.append({"publisher": citation["publisher"][:60], "title": citation["title"][:240], "url": citation["url"],
+                    "published": when.isoformat(), "excerpt": sentence[: news.EXCERPT_CHARS],
+                    "origin": f"https://en.wikipedia.org/wiki/{page}", "license": "CC BY-SA 4.0"})
+    return out
+
+
+def news_corpus(refresh: bool = False) -> list[dict]:
+    """Every usable dated report, scored and split; cached in news_items.jsonl so requests and assembly agree."""
+    path = OUT / "news_items.jsonl"
+    if path.exists() and not refresh:
+        return read_jsonl(path)
+    items = []
+    for year in NEWS_YEARS:
+        found = wikipedia_events(year)
+        print(f"Wikipedia {year} in Pakistan: {len(found)} events", flush=True)
+        items += found
+    live = news.all_items(force=True)
+    print(f"News feeds today: {len(live)} items", flush=True)
+    items += [{"publisher": i["publisher"], "title": i["title"], "url": i["url"], "published": i["published"].date().isoformat(),
+               "excerpt": i["excerpt"], "origin": "rss", "license": "short excerpt from the publisher's feed"} for i in live]
+    unique = list({i["url"]: i for i in items}.values())
+    news._score(unique)  # same interview-fit test the app applies at run time
+    kept = [i for i in unique if i["fit"] >= news.MIN_FIT]
+    for item in kept:
+        item["split"] = "held_out" if zlib.crc32(item["url"].encode()) % 100 < NEWS_HELD_OUT_PERCENT else "train"
+    print(f"Current-affairs reports: {len(kept)} of {len(unique)} fit an interview area "
+          f"({sum(i['split'] == 'held_out' for i in kept)} held out)", flush=True)
+    write_jsonl(path, kept)
+    return kept
+
+
+def _news_source(item: dict) -> NS:
+    """A report as the question writer sees it at run time (the label format of news.label)."""
+    when = date.fromisoformat(item["published"]).strftime("%d %b %Y").lstrip("0")
+    return NS(source_type="live", publication_date=item["published"], source_url=item["url"],
+              source_title=f"{item['publisher']}, {when}: {item['title']}"[:255], relevant_content=item["excerpt"])
+
+
+NEWS_TEACHER_SYSTEM = "You write realistic practice data for a mock-interview app used by candidates in Pakistan. Reply with JSON only."
+
+
+def _news_answer_prompt(question: dict) -> str:
+    return (
+        f"A candidate in a civil-service mock interview was asked:\n\"{question['question']}\"\n\n"
+        f"Facts reported by the source ({question['source_title']}): {question['excerpt']}\n\n"
+        "Write four different answers a candidate might give, each 70-160 words of natural spoken English:\n"
+        "1. \"correct\": uses the reported facts accurately, explains the background and why it matters for Pakistan, "
+        "and gives a sensible recommendation.\n"
+        "2. \"partial\": on topic but thin: gets the gist, misses most reported facts and gives no clear recommendation.\n"
+        "3. \"contradicts\": confidently misstates the reported facts (wrong figures, wrong institution, or the opposite outcome).\n"
+        "4. \"off_topic\": a fluent answer about a different subject that does not address the question.\n"
+        "For each, add \"comments\": 2-3 sentences of specific, supportive feedback that match its quality (say plainly when "
+        "it is wrong or off topic), and \"rewrite\": a short outline of a stronger answer. Never judge personality.\n"
+        "Return {\"answers\": [{\"kind\": \"correct\"|\"partial\"|\"contradicts\"|\"off_topic\", \"answer\": string, "
+        "\"comments\": string, \"rewrite\": string}]}."
+    )
+
+
+def news_requests(items: list[dict], rng: random.Random) -> list[dict]:
+    """Question-writing setups with 3-5 reports (like a government interview's research), and four-answer sets."""
+    train = [i for i in items if i["split"] == "train"]
+    held = [i for i in items if i["split"] == "held_out"]
+    if not train:
+        sys.exit("No current-affairs reports to train on: check the network and HTTP_CONTACT, then run news-requests --refresh.")
+    government = [r for r in ROLES if r["category"].lower() == "government"]
+    setups: list[dict] = []
+    for _ in range(N_NEWS_QUESTION_SETUPS):
+        item, kind, count = rng.choice(government), rng.choice(NEWS_TYPES), rng.choice([3, 4, 5])
+        reports = [_news_source(i) for i in rng.sample(train, min(rng.choice([3, 4, 5]), len(train)))]
+        quota = questions.news_quota(NS(interview_type=kind, question_source="role"), _role(item), count + rng.choice([0, 1, 2]))
+        wanted = max(1, min(quota, count, len(reports)))
+        _question_request(setups, item, kind, rng.choice(DIFFICULTIES), count, reports + _curated(_role(item)), news=wanted)
+    for index, request in enumerate(setups):
+        request["id"] = f"nq-{index}"
+    answers = []
+    chosen = [(i, False) for i in rng.sample(train, min(N_NEWS_ANSWER_SETS, len(train)))]
+    chosen += [(i, True) for i in rng.sample(held, min(N_NEWS_ANSWER_SETS_HELD_OUT, len(held)))]
+    for item, held_out in chosen:
+        source = _news_source(item)
+        q = questions._news_question(source, rng.choice(DIFFICULTIES))
+        question = {"question": q["question"], "points": q["points"], "source_title": q["source_title"], "excerpt": q["excerpt"]}
+        answers.append({"id": f"na-{len(answers)}", "kind": "news_answers",
+                        "teacher": {"task": "news_answers", "system": NEWS_TEACHER_SYSTEM, "user": _news_answer_prompt(question),
+                                    "schema": None, "max_tokens": 2000},
+                        "meta": {"question": question, "held_out": held_out,
+                                 "category": rng.choice(["Government", "Current Affairs", "Pakistan Affairs", "General Knowledge"])}})
+    return setups + answers
+
+
+def assemble_news_answers(meta: dict, payload: dict) -> tuple[list[dict], str]:
+    """Evaluation and feedback examples from a four-answer set. The label is the kind of answer the teacher was asked
+    to write (synthetic, not a human judgement), checked against the report; scores use the app's own mapping."""
+    q = meta["question"]
+    question = NS(question_text=q["question"], reference_points=q["points"], category="Current Affairs",
+                  source_title=q["source_title"], source_excerpt=q["excerpt"])
+    facts = set(tokens(q["excerpt"])) - GENERIC_NEWS_WORDS
+    made, labels, problem = [], set(), ""
+    for answer in payload.get("answers") or []:
+        if not isinstance(answer, dict):
+            continue
+        label = NEWS_ANSWER_LABELS.get(str(answer.get("kind") or ""))
+        text, comments = _clean_text(answer.get("answer"), 40, 1500), _clean_text(answer.get("comments"))
+        rewrite = _clean_text(answer.get("rewrite"), 10)
+        if not label or not text or not comments or not rewrite or label in labels:
+            continue
+        overlap = len(set(tokens(text)) & facts)
+        if label in {"correct", "contradictory"} and overlap < 3:
+            problem = f"the {label} answer does not discuss the report"
+            continue
+        if label == "irrelevant" and overlap > 3:
+            problem = "the off-topic answer discusses the report"
+            continue
+        labels.add(label)
+        onehot = {name: float(name == label) for name in LABELS}
+        prompts = _evaluation_prompts_for(question, NS(id="r", answer_text=text, transcript_confidence=1.0), onehot, meta["category"])
+        rules = assessment._rule_scores(question, text)
+        gold = {k: round(v) for k, v in assessment.model_scores(onehot, rules).items()}
+        if meta.get("held_out"):
+            made.append({"task": "eval_news", "messages": _message_pair(prompts["evaluation"]), "label": label, "gold": gold})
+            continue
+        made += [
+            {"task": "evaluation", "source": "teacher-synthetic-label",
+             "messages": _assistant(_message_pair(prompts["evaluation"]), {**gold, "comments": comments, "rewrite": rewrite})},
+            {"task": "feedback", "source": "teacher", "messages": _assistant(_message_pair(prompts["feedback"]), {"comments": comments, "rewrite": rewrite})},
+        ]
+    if len(labels) < 3:
+        return [], "fewer than three usable answers" + (f" ({problem})" if problem else "")
+    return made, ""
+
+
+def refresh_prompt(example: dict) -> dict:
+    """An old example with its prompt as the app sends it today."""
+    for message in example["messages"]:
+        if message["role"] == "system" and OLD_EVALUATION_RULE in message["content"]:
+            message["content"] = message["content"].replace(OLD_EVALUATION_RULE, NEW_EVALUATION_RULE)
+    return example
+
+
+def replay_sample(examples: list[dict], n: int, rng: random.Random) -> list[dict]:
+    """``n`` old examples, each task in its original share."""
+    by_task: dict[str, list[dict]] = {}
+    for example in examples:
+        by_task.setdefault(example["task"], []).append(example)
+    picked = []
+    for task, group in by_task.items():
+        picked += rng.sample(group, min(len(group), round(n * len(group) / len(examples))))
+    return [refresh_prompt(e) for e in picked]
 
 
 # ----------------------------------------------------------------- metrics (also used by the notebook)
@@ -424,7 +677,10 @@ def assemble_one(request: dict, payload: dict) -> tuple[list[dict], str]:
         sources = [NS(**s) for s in meta["sources"]]
         syllabus = NS(title=meta.get("syllabus_title", "")) if excerpts else None
         with mock.patch.object(questions, "complete_json", Recorder(payload)):
-            cleaned = questions._from_llm(role, interview, None, syllabus, sources, excerpts, count) or []
+            cleaned = questions._from_llm(role, interview, None, syllabus, sources, excerpts, count, meta.get("news", 0)) or []
+        wanted_news = meta.get("news", 0)
+        if wanted_news and sum(1 for q in cleaned if q.get("news")) != wanted_news:
+            return [], f"not exactly {wanted_news} questions from the news reports"
         accepted = {normalise(q["question"]) for q in cleaned}
         labels = {f"S{i + 1}" for i in range(len(sources))} | {f"M{i + 1}" for i in range(len(excerpts))}
         kept = []
@@ -435,6 +691,8 @@ def assemble_one(request: dict, payload: dict) -> tuple[list[dict], str]:
             return [], f"only {len(kept)} of {count} questions passed the app's checks"
         task = request["teacher"]["task"]
         return [{"task": task, "source": "teacher", "messages": _assistant(_message_pair(request["teacher"]), {"questions": kept[:count]})}], ""
+    if kind == "news_answers":
+        return assemble_news_answers(meta, payload)
     if kind == "cv":
         text, required = meta["text"], cv_analysis.requirements_of(_role(meta["role"]))
         lookup = {r.lower(): r for r in required}
@@ -457,10 +715,12 @@ def assemble_one(request: dict, payload: dict) -> tuple[list[dict], str]:
     return [], f"unknown kind {kind}"
 
 
-def assemble(teacher_path: Path) -> None:
-    requests = {r["id"]: r for r in read_jsonl(OUT / "teacher_requests.jsonl")}
+def assemble(teacher_path: Path, requests_path: Path | None = None, update: bool = False) -> None:
+    """Keep the teacher drafts that pass the app's checks. ``update``: only the given (new) requests, plus a replay
+    sample of the existing train.jsonl, written to train_update.jsonl for a run that continues the last fine-tune."""
+    requests = {r["id"]: r for r in read_jsonl(requests_path or OUT / "teacher_requests.jsonl")}
     outputs = read_jsonl(teacher_path)
-    examples, rejected = list(read_jsonl(OUT / "direct_train.jsonl")), Counter()
+    examples, rejected = ([] if update else list(read_jsonl(OUT / "direct_train.jsonl"))), Counter()
     seen = set()
     for out in outputs:
         request = requests.get(out.get("id"))
@@ -479,12 +739,24 @@ def assemble(teacher_path: Path) -> None:
         if reason:
             rejected[f"{request['kind']}: {reason}"] += 1
         examples += made
-    random.Random(SEED).shuffle(examples)
-    write_jsonl(OUT / "train.jsonl", examples)
+    eval_news = [e for e in examples if e["task"] == "eval_news"]
+    examples = [e for e in examples if e["task"] != "eval_news"]
+    new = len(examples)
+    rng = random.Random(SEED)
+    if update:
+        previous = OUT / "train.jsonl"
+        if not previous.exists():
+            sys.exit("train.jsonl from the last fine-tune is missing: an update replays part of it.")
+        examples += replay_sample(read_jsonl(previous), N_REPLAY, rng)
+    rng.shuffle(examples)
+    write_jsonl(OUT / ("train_update.jsonl" if update else "train.jsonl"), examples)
+    if eval_news:
+        write_jsonl(OUT / "eval_news.jsonl", eval_news)
     stats = {"requests": len(requests), "teacher_outputs": len(seen), "missing_outputs": len(requests) - len(seen),
+             "new_examples": new, "replayed": len(examples) - new, "eval_news": len(eval_news),
              "examples_by_task": Counter(e["task"] for e in examples), "examples_by_source": Counter(e["source"] for e in examples),
              "rejected": rejected}
-    (OUT / "stats.json").write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    (OUT / ("stats_update.json" if update else "stats.json")).write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print(json.dumps(stats, indent=2))
 
 
@@ -492,12 +764,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("requests")
+    n = sub.add_parser("news-requests")
+    n.add_argument("--refresh", action="store_true", help="fetch the news reports again instead of using news_items.jsonl")
     a = sub.add_parser("assemble")
     a.add_argument("--teacher", type=Path, default=OUT / "teacher_outputs.jsonl")
+    a.add_argument("--requests", type=Path, default=None, help="default: teacher_requests.jsonl")
+    a.add_argument("--update", action="store_true", help="new examples plus a replay of train.jsonl -> train_update.jsonl")
     args = parser.parse_args()
     if not settings.ml_enabled:
         sys.exit("ML_ENABLED must be true: the CV evidence check and the baselines use the embedding model.")
-    build_requests() if args.command == "requests" else assemble(args.teacher)
+    if args.command == "requests":
+        build_requests()
+    elif args.command == "news-requests":
+        made = news_requests(news_corpus(args.refresh), random.Random(SEED))
+        write_jsonl(OUT / "news_requests.jsonl", made)
+        print(json.dumps({"news_requests": Counter(r["kind"] for r in made)}, indent=2))
+    else:
+        assemble(args.teacher, args.requests, args.update)
 
 
 if __name__ == "__main__":

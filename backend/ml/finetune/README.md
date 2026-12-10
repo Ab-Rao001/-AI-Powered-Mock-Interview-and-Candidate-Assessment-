@@ -6,7 +6,7 @@ The app runs two local language models through [Ollama](https://ollama.com) on t
 | --- | --- | --- |
 | CV analysis, interview questions, government questions (with research sources as RAG), follow-up questions, answer evaluation and feedback | **Qwen3-4B** (`OLLAMA_MAIN_MODEL`) | QLoRA fine-tune with this folder |
 | Study-material topic grouping, report summaries | **Gemma 3 4B** (`OLLAMA_LIGHT_MODEL`) | Not fine-tuned (see "Gemma" below) |
-| Current role research | Qwen3-4B | RAG over live/curated sources, no fine-tuning |
+| Current affairs and role research | Qwen3-4B | RAG over the day's news (RSS feeds) and curated sources; the skill of writing questions from dated reports and judging answers against them is fine-tuned ("Current affairs" below) |
 | Speech recognition | Whisper small (faster-whisper) | Separate model, not fine-tuned |
 
 Qwen3-8B was the first choice, but on this project's target hardware (no NVIDIA GPU, 12 GB RAM) the
@@ -122,6 +122,48 @@ the base model at deciding whether a follow-up is needed, so that decision stays
 follow-up model (the app already uses it whenever a question has key points). An earlier 20-row check on
 the laptop favoured the classifier (MAE 14.9 vs 17.6); 20 rows is too few to decide, which is why the
 60-row run was made. All of these are school-science answers, not interview answers.
+
+## Current affairs (update of the fine-tune)
+
+Government interviews ask one or two questions (most of a Current Affairs interview) about recent Pakistan news, which
+the app reads from publishers' RSS feeds at run time (`app/services/news.py`). The model is taught the **skill**, not the
+news: write a question from the dated reports it is given, cite the report and use only its facts, and judge an answer
+against the reported facts. News goes stale in days; the skill does not, and the feeds supply fresh facts every time.
+
+**Data** (`build_datasets.py news-requests`, about 2 minutes on a CPU):
+
+| Part | Count | Source of the target |
+| --- | --- | --- |
+| Dated reports | ~190 that fit an interview area (of ~290) | Wikipedia's "YEAR in Pakistan" event lists (CC BY-SA 4.0), each event with the headline, publisher, date and link of the report it cites, plus the day's items from the app's own feeds; filtered by the same story filter and interview-fit test as the app. 15% of reports (by link) are held out and never appear in a training prompt |
+| Question-writing setups | 240 | A government role, category and difficulty with 3-5 reports as research, as the app sends them; "exactly N" news questions asked for. Teacher drafts are kept only if the app's own `_from_llm` accepts exactly N news questions that cite a report and discuss it |
+| Answer sets | ~160 training + ~30 held out, four answers each | The teacher writes a correct, a partial, a contradicting and an off-topic answer to the app's template question, with feedback. The label is the kind of answer asked for (synthetic, tagged `teacher-synthetic-label`), checked against the report (the correct and contradicting answers must discuss it, the off-topic one must not); scores come from the app's own label-to-rubric mapping, as for SciEntsBank |
+
+**Update run** (Colab, about 2 hours): open the notebook as before; with `UPDATE = True` (the default) and the previous
+run's files still in `MyDrive/interviewai_finetune`, it drafts only the new requests, assembles them with a replay of
+1,200 examples from the previous `train.jsonl` (in their original task shares; prompts refreshed to today's wording), and
+continues training from the previous adapter (`--init-adapter`, learning rate 5e-5). Results go to `out/update/`:
+`results.json` compares the previous fine-tune (`previous`) with the update (`fine_tuned`) on the old held-out sets and on
+held-out current-affairs answers (`news_evaluation`). Install `out/update/interviewai-qwen3-4b.Q4_K_M.gguf` with
+`install_ollama_model.py` as before (same model name, so `.env` does not change). Without the previous run's files the
+notebook runs the whole pipeline, which includes the current-affairs data.
+
+**Measuring on the PC** (Ollama, exactly as the app calls it, on held-out reports):
+`python ml/finetune/evaluate_ollama.py --model interviewai-qwen3-4b --news --limit 10` counts how often the model
+writes exactly the number of news questions asked for, and how many of them say what was reported and when; with
+`eval_news.jsonl` from a teacher run it also scores held-out current-affairs answers. Results are appended to
+`data/ollama_news_results.json`.
+
+Baseline before the update (2026-12-10, `interviewai-qwen3-4b` from the 2026-12-09 run, 10 setups on held-out reports,
+about 70 seconds each on the PC):
+
+| Measure | Result |
+| --- | --- |
+| Replied with at least one valid question | 9 of 10 |
+| Wrote at least one question from the news reports | 8 of 10 |
+| Wrote exactly the number of news questions asked for | 2 of 10 (usually too many: the app drops the extras and fills gaps with a template) |
+| News questions that say what was reported and when | 16% |
+
+The update teaches the last two; compare after installing it by running the same command (same setups, fixed seed).
 
 ## Gemma 3 4B
 

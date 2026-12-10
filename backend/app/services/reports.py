@@ -37,7 +37,8 @@ MAX_PRESCORED = 500
 def _snapshot(question) -> tuple[SimpleNamespace, SimpleNamespace]:
     return (
         SimpleNamespace(question_text=question.question_text, reference_points=question.reference_points,
-                        category=question.category),
+                        category=question.category, source_title=question.source_title,
+                        source_excerpt=question.source_excerpt),
         SimpleNamespace(id=question.response.id, answer_text=question.response.answer_text,
                         transcript_confidence=question.response.transcript_confidence),
     )

@@ -36,7 +36,7 @@ MODEL_QUESTIONS = [
 ]
 
 
-def fake_llm(role, interview, resume, syllabus, sources, excerpts, count):
+def fake_llm(role, interview, resume, syllabus, sources, excerpts, count, news=0):
     return [{**item, "category": interview.interview_type, "difficulty": interview.difficulty, "points": "",
              "source_title": "", "source_url": "", "method": "ai"} for item in MODEL_QUESTIONS[:count]]
 

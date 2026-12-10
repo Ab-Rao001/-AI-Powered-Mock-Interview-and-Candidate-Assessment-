@@ -11,6 +11,11 @@ from the retrieved excerpt for each topic, and the rest come from the local ques
 With a local LLM the interview starts at once: the first questions come from the study material or the
 question bank (no model call), and the model writes the rest in the background while the candidate
 answers them (Interview.questions_status is "writing" until it finishes).
+
+Current affairs: a government interview's research includes recent Pakistan news (research.py, news.py).
+One or two of its questions (most of a Current Affairs interview, see ``news_quota``) are written from those
+reports: by the model, which must cite the report and use only its facts, or, without a model, from a template
+that quotes the report's headline. Each keeps the report's excerpt, so the answer is assessed against it.
 """
 import logging
 import re
@@ -104,6 +109,68 @@ def _from_syllabus(syllabus: Syllabus | None, excerpts: list[dict], difficulty: 
     return out
 
 
+def news_quota(interview: Interview, role: JobRole, count: int) -> int:
+    """How many of ``count`` questions come from recent news: one or two in a government interview, most of a
+    Current Affairs one, none in a situational-judgement or technical one."""
+    if getattr(role, "category", "") != "government" or interview.question_source not in {"role", "mixed"}:
+        return 0
+    kind = interview.interview_type
+    if kind == "Current Affairs":
+        return max(count - 1, 1)
+    if kind == "Government":
+        return 2 if count >= 5 else 1
+    return 1 if kind in {"Pakistan Affairs", "General Knowledge", "Role knowledge", "Mixed"} else 0
+
+
+def is_news(source) -> bool:
+    """A dated live source: a news report retrieved for this interview, which current-affairs questions come from."""
+    return getattr(source, "source_type", "") == "live" and bool(getattr(source, "publication_date", ""))
+
+
+def _human_date(iso: str) -> str:
+    try:
+        from datetime import date
+        return date.fromisoformat(iso[:10]).strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        return iso
+
+
+def _facts(text: str, limit: int = 2) -> list[str]:
+    """The first sentences of a report, as key points (no semicolons: they separate points)."""
+    sentences = [x.strip().replace(";", ",") for x in re.split(r"(?<=[.!?])\s+", text or "") if len(x.strip()) > 25]
+    return [x if len(x) <= 200 else x[:200].rsplit(" ", 1)[0] + "…" for x in sentences[:limit]]
+
+
+NEWS_POINTS = ["the background and causes", "why it matters for Pakistan", "the institutions or people involved", "a practical recommendation"]
+
+
+def _news_question(source, difficulty: str) -> dict:
+    """A current-affairs question from a news report without a model call: the report's own headline, quoted."""
+    publisher, sep, headline = source.source_title.partition(": ")
+    name, _, date = publisher.partition(", ")
+    if not sep:  # not a news.label() title (a web-search result): name the date only
+        name, date, headline = "A recent report", _human_date(source.publication_date), source.source_title
+    lead = f"{name} reported on {date}" if date else name + " reported"
+    return {
+        "question": f"{lead}: \"{headline}\". What is the background to this, why does it matter for Pakistan, and what would you recommend?",
+        "topic": "Current affairs",
+        "category": "Current Affairs",
+        "difficulty": difficulty,
+        "points": "; ".join(_facts(source.relevant_content) + NEWS_POINTS)[:1000],
+        "source_title": source.source_title[:255],
+        "source_url": source.source_url,
+        "excerpt": source.relevant_content or "",
+        "news": True,
+        "method": "news",
+    }
+
+
+def _about(text: str, source) -> bool:
+    """Whether a question written from a report actually discusses it (shares its distinctive words)."""
+    words = set(tokens(text)) - set(tokens("Pakistan Pakistani government recent report reported news what why how would you"))
+    return len(words & set(tokens(f"{source.source_title} {source.relevant_content}"))) >= 2
+
+
 SEMANTIC_DUPLICATE = 0.88  # cosine similarity above which two questions ask the same thing
 
 
@@ -129,7 +196,8 @@ QUESTION_SCHEMA = {
 
 
 def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllabus: Syllabus | None,
-              sources: list[ResearchSource], excerpts: list[dict], count: int) -> list[dict] | None:
+              sources: list[ResearchSource], excerpts: list[dict], count: int, news: int = 0) -> list[dict] | None:
+    """``news``: how many of the questions must each come from a different dated news report among ``sources``."""
     source_map = {f"S{i + 1}": s for i, s in enumerate(sources[:6])}
     excerpt_map = {f"M{i + 1}": e for i, e in enumerate(excerpts)}
     research = "\n".join(
@@ -148,6 +216,13 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
     else:
         rules = ("Ground questions in the provided context where possible and cite only labels that appear in it; "
                  "a question that tests general role knowledge cites nothing.")
+    news = min(news, count, sum(1 for s in source_map.values() if is_news(s)))
+    if news:
+        rules += (f" Sources marked \"published\" are recent news reports. Exactly {news} of the questions must each be about a "
+                  "different one of them: open with one sentence saying what was reported and when, using only facts from that "
+                  "report, then ask about its background, why it matters for Pakistan, or what the candidate would recommend. "
+                  "Cite that report, set its topic to \"Current affairs\", and make its key points the reported facts a strong "
+                  "answer mentions plus the analysis it should give.")
     payload = complete_json(
         "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
         "Use only the provided context for any facts; never state a current event, figure, or date that is not in the context. "
@@ -176,8 +251,11 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         cited_excerpts = [excerpt_map[c] for c in cites if c in excerpt_map]
         if syllabus_only and not cited_excerpts:
             continue  # unsupported by the candidate's material
+        report = next((s for s in cited_sources if is_news(s)), None)
+        if report is not None and not _about(text, report):
+            continue  # cites a report it does not discuss
         if cited_sources:
-            source_title, source_url = cited_sources[0].source_title, cited_sources[0].source_url
+            source_title, source_url = (report or cited_sources[0]).source_title, (report or cited_sources[0]).source_url
         elif cited_excerpts and syllabus:
             source_title, source_url = syllabus.title, ""
         else:
@@ -185,11 +263,13 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         cleaned.append({
             "question": text,
             "topic": str(item.get("topic") or (cited_excerpts[0]["topic"] if cited_excerpts else interview.interview_type))[:150],
-            "category": "Syllabus" if cited_excerpts and not cited_sources else interview.interview_type,
+            "category": "Current Affairs" if report is not None else "Syllabus" if cited_excerpts and not cited_sources else interview.interview_type,
             "difficulty": DIFFICULTY_FROM_LABEL.get(str(item.get("difficulty") or "").lower(), interview.difficulty),
             "points": "; ".join(ml.key_points(str(item.get("key_points") or "")))[:1000],  # one stored format: "a; b; c"
             "source_title": source_title[:255],
             "source_url": source_url,
+            "excerpt": report.relevant_content if report is not None else "",
+            "news": report is not None,
             "method": "ai",
         })
         if len(cleaned) >= count:
@@ -235,6 +315,7 @@ def _rows(interview: Interview, items: list[dict], start_index: int) -> list[Que
             reference_points=item.get("points") or "",
             source_title=item.get("source_title") or "",
             source_url=item.get("source_url") or "",
+            source_excerpt=item.get("excerpt") or "",
             is_coding=bool(item.get("coding")),
             code_example=item.get("example") or "",
             order_index=start_index + offset,
@@ -243,13 +324,33 @@ def _rows(interview: Interview, items: list[dict], start_index: int) -> list[Que
     ]
 
 
+def _with_news(items: list[dict], news: list[dict], count: int) -> list[dict]:
+    """The first ``count`` questions hold every news question, spread through the others (second, fourth, ...);
+    the remaining others follow as spares in case a question is dropped as a duplicate."""
+    front, spare = items[: max(count - len(news), 0)], items[max(count - len(news), 0):]
+    out = front[:1]
+    for index, item in enumerate(news):
+        out.append(item)
+        out += front[1 + index: 2 + index]
+    return out + front[1 + len(news):] + spare
+
+
 def build_questions(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None,
                     sources: list[ResearchSource], *, count: int | None = None, exclude: list[str] | None = None,
-                    start_index: int = 0) -> list[Question]:
-    """All of an interview's questions, or (``count``/``exclude``/``start_index``) the rest of them."""
-    count = count or question_count(interview.duration_minutes)
+                    start_index: int = 0, used_urls: set[str] | frozenset = frozenset()) -> list[Question]:
+    """All of an interview's questions, or (``count``/``exclude``/``start_index``) the rest of them.
+
+    ``used_urls``: sources the interview's existing questions came from; their reports are not asked about again.
+    """
+    total = question_count(interview.duration_minutes)
+    count = count or total
     exclude = exclude or []
     source = interview.question_source
+    reports = [s for s in sources if is_news(s)]
+    fresh_reports = [s for s in reports if s.source_url not in used_urls]
+    news = min(news_quota(interview, role, total) - sum(1 for s in reports if s.source_url in used_urls), len(fresh_reports), count)
+    news = max(news, 0)
+    sources = [s for s in sources if not is_news(s) or s.source_url not in used_urls]
     use_material = source in {"syllabus", "mixed"}
     if use_material and syllabus:
         progress.step("Finding the relevant parts of your study material")
@@ -257,17 +358,25 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
     items: list[dict] = []
     if source != "bank":
         progress.step("Writing questions for you")
-        items = _from_llm(role, interview, resume, syllabus, sources if source != "syllabus" else [], excerpts, count) or []
-    if len(items) < count and excerpts:
+        items = _from_llm(role, interview, resume, syllabus, sources if source != "syllabus" else [], excerpts, count, news) or []
+    written: list[dict] = []
+    if news:
+        written = [i for i in items if i.get("news")][:news]
+        cited = {i["source_url"] for i in written}
+        if len(written) < news:
+            progress.step("Adding questions from today's news")
+        written += [_news_question(r, interview.difficulty) for r in fresh_reports if r.source_url not in cited][: news - len(written)]
+        items = [i for i in items if not i.get("news")]  # one or two, as planned: extra news questions are dropped
+    if len(items) + len(written) < count and excerpts:
         covered = {item["topic"].lower() for item in items}
         uncovered = [e for e in excerpts if e["topic"].lower() not in covered]
         items += _from_syllabus(syllabus, uncovered, interview.difficulty, count if source == "syllabus" else 3)
-    if len(items) < count and source != "syllabus":
+    if len(items) + len(written) < count and source != "syllabus":
         progress.step("Adding questions from the curated bank")
         items += _from_bank(role, interview, count + len(exclude))
     progress.step("Removing near-duplicate questions")
     progress.note_model("sentence embeddings" if ml.status().get("embedding_model") else "")
-    unique = _distinct(items, count, exclude)
+    unique = _distinct(_with_news(items, written, count), count, exclude)
     if not exclude and len(unique) < 3:  # never start an interview with fewer than three questions
         for item in _from_bank(role, interview, count + 3):
             if all(item["question"] != kept["question"] for kept in unique):
@@ -280,13 +389,18 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
 STARTER_QUESTIONS = 2  # ready at once; the candidate answers them while the model writes the rest
 
 
-def starter_questions(interview: Interview, role: JobRole, syllabus: Syllabus | None) -> list[Question]:
-    """The first questions, without a model call: from the study material for syllabus interviews, else the bank."""
+def starter_questions(interview: Interview, role: JobRole, syllabus: Syllabus | None,
+                      sources: list[ResearchSource] | None = None) -> list[Question]:
+    """The first questions, without a model call: from the study material for syllabus interviews, else the bank,
+    with today's news as the second question when the interview asks about current affairs."""
     if interview.question_source == "syllabus":
         excerpts = _syllabus_excerpts(syllabus, loads(interview.selected_topics, []), STARTER_QUESTIONS)
         items = _from_syllabus(syllabus, excerpts, interview.difficulty, STARTER_QUESTIONS)
     else:
         items = _from_bank(role, interview, STARTER_QUESTIONS)
+        reports = [s for s in sources or [] if is_news(s)]
+        if reports and news_quota(interview, role, question_count(interview.duration_minutes)):
+            items = items[:1] + [_news_question(reports[0], interview.difficulty)] + items[1:]
     return _rows(interview, _distinct(items, STARTER_QUESTIONS, []), 0)
 
 
@@ -320,7 +434,8 @@ def write_rest(interview_id: str) -> None:
                 )
                 rows = build_questions(interview, interview.role, resume, syllabus, sources, count=wanted,
                                        exclude=[q.question_text for q in existing],
-                                       start_index=max((q.order_index for q in interview.questions), default=-1) + 1)
+                                       start_index=max((q.order_index for q in interview.questions), default=-1) + 1,
+                                       used_urls={q.source_url for q in existing if q.source_url})
         except Exception:
             log.exception("Writing the remaining questions failed for interview %s", interview_id)
             rows = []

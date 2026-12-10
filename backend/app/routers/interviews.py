@@ -263,15 +263,16 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
         .filter(ResearchSource.job_role_id == role.id, ResearchSource.user_id == user.id)
         .all()
     )
-    stale_before = datetime.now(timezone.utc) - timedelta(days=1)
+    from app.services.research import collect_sources, practised_urls, stale_after
+
+    stale_before = datetime.now(timezone.utc) - stale_after(role)
     is_stale = any((s.retrieved_at if s.retrieved_at.tzinfo else s.retrieved_at.replace(tzinfo=timezone.utc)) < stale_before for s in sources)
     if body.question_source in {"role", "mixed"} and (not sources or is_stale):
-        from app.services.research import collect_sources
-
-        progress.step("Researching the role (Wikipedia and curated sources)")
+        progress.step("Reading today's Pakistan news" if role.category == "government" else "Researching the role (Wikipedia and curated sources)")
+        avoid = practised_urls(db, user.id)
         for old in sources:
             db.delete(old)
-        sources = collect_sources(role, user.id)
+        sources = collect_sources(role, user.id, avoid)
         for source in sources:
             db.add(source)
         db.flush()
@@ -299,7 +300,7 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
     if body.question_source != "bank" and llm_available(task):
         # Start at once with questions that need no model call; the model writes the rest in the background.
         progress.step("Choosing your first questions")
-        questions = starter_questions(interview, role, syllabus)
+        questions = starter_questions(interview, role, syllabus, sources)
         if questions:
             interview.questions_status = "writing"
     if not questions:
@@ -460,6 +461,9 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
                 difficulty=question.difficulty,
                 topic=question.topic,
                 reference_points=question.reference_points,
+                source_title=question.source_title,
+                source_url=question.source_url,
+                source_excerpt=question.source_excerpt,
                 is_followup=True,
                 parent_question_id=question.id,
                 order_index=question.order_index,

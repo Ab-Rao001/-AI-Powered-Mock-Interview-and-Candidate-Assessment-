@@ -2,10 +2,11 @@
 
 Two kinds of source, always labelled so the candidate can tell them apart:
 
-* ``live``: retrieved at request time. Wikipedia (free, always tried for technical roles)
-  and, when ``TAVILY_API_KEY`` is set, a web search restricted to an allowlist of
-  official/authoritative domains. Publication dates are stored only when the source
-  states one; they are never guessed.
+* ``live``: retrieved at request time. For government roles, recent Pakistan news from the RSS
+  feeds of trusted news organisations (free, see news.py), which current-affairs questions are
+  written from; for technical roles, Wikipedia (free); and for both, when ``TAVILY_API_KEY`` is
+  set, a web search restricted to an allowlist of official/authoritative domains. Publication
+  dates are stored only when the source states one; they are never guessed.
 * ``curated``: short static references shipped with the app. They are not current
   information and are never described as such.
 
@@ -14,13 +15,14 @@ candidate that current information is unavailable.
 """
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 import httpx
 
 from app.config import settings
 from app.data.roles import ROLES
-from app.models import JobRole, ResearchSource
+from app.models import Interview, JobRole, Question, ResearchSource
 from app.services.retrieval import tokens
 
 logger = logging.getLogger("interviewai.research")
@@ -170,8 +172,19 @@ def curated_for(role: JobRole) -> list[dict]:
     return [{"title": f"{role.role_name} role brief", "url": "", "content": match["description"] if match else role.description, "date": ""}]
 
 
-def collect_sources(role: JobRole, user_id: str | None = None) -> list[ResearchSource]:
-    live = search_web(role)
+def news_sources(role: JobRole, avoid_urls: set[str] | frozenset = frozenset()) -> list[dict]:
+    """Recent news for a government role, in the same shape as the other live sources."""
+    from app.services import news
+
+    focus = f"{role.role_name} {role.requirements or ''}"
+    return [{"title": news.label(i), "url": i["url"], "content": i["excerpt"], "date": i["published"].date().isoformat()}
+            for i in news.recent_news(focus, limit=5, avoid_urls=avoid_urls)]
+
+
+def collect_sources(role: JobRole, user_id: str | None = None, avoid_urls: set[str] | frozenset = frozenset()) -> list[ResearchSource]:
+    """``avoid_urls``: news reports the candidate has already practised, so a repeat session gets new ones."""
+    live = news_sources(role, avoid_urls) if role.category == "government" else []
+    live += search_web(role)
     if role.category == "technical":
         wiki = fetch_wikipedia(role.role_name)
         if wiki:
@@ -190,11 +203,27 @@ def collect_sources(role: JobRole, user_id: str | None = None) -> list[ResearchS
     return rows
 
 
-def research_status(rows) -> dict:
+def practised_urls(db, user_id: str, days: int = 7) -> set[str]:
+    """Links of the reports the candidate's interviews of the last ``days`` days were written from."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    rows = (db.query(Question.source_url).join(Interview, Question.interview_id == Interview.id)
+            .filter(Interview.user_id == user_id, Interview.started_at >= since, Question.source_url != "").all())
+    return {url for (url,) in rows}
+
+
+def stale_after(role: JobRole) -> timedelta:
+    """How long saved research stays current: news moves faster than a role description."""
+    return timedelta(hours=6) if role.category == "government" else timedelta(days=1)
+
+
+def research_status(rows, government: bool = False) -> dict:
     live = sum(1 for r in rows if r.source_type == "live")
+    dated = sum(1 for r in rows if r.source_type == "live" and r.publication_date)
     if live:
-        return {"live_count": live, "message": f"{live} source{'s' if live != 1 else ''} retrieved just now. Check each link before relying on it."}
-    if not settings.tavily_api_key:
+        news = (f" {dated} of them {'are news reports' if dated != 1 else 'is a news report'} from the last few days; "
+                "current-affairs questions are written from these.") if dated else ""
+        return {"live_count": live, "message": f"{live} source{'s' if live != 1 else ''} retrieved just now.{news} Check each link before relying on it."}
+    if not settings.tavily_api_key and not (government and settings.news_feeds_enabled):
         detail = "Live web search is not configured on this server"
     else:
         detail = "Current information could not be retrieved right now"

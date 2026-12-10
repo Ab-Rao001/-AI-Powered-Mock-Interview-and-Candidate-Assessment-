@@ -169,6 +169,16 @@ def _guard_llm(question, answer: str, reference: str, rules: dict, scores: dict)
     return capped, comment
 
 
+def reported_facts(question) -> str:
+    """The prompt line with the facts of the report a current-affairs question was written from ("" otherwise).
+
+    Without it the model would judge recent events against its own older knowledge and mark correct answers wrong."""
+    excerpt = (getattr(question, "source_excerpt", "") or "").strip()
+    if not excerpt:
+        return ""
+    return f"Facts reported by the source ({getattr(question, 'source_title', '') or 'news report'}): {excerpt[:700]}\n"
+
+
 def score_answer(question, response, category: str) -> AnswerScore:
     """Score one answer. ``question``/``response`` only need plain attributes, so this is thread-safe."""
     answer = response.answer_text.strip()
@@ -201,8 +211,8 @@ def score_answer(question, response, category: str) -> AnswerScore:
             "You write short, supportive feedback on one mock-interview answer. The scores were already set by a trained "
             "model; do not change or restate them. Judge only the answer text, never personality, emotion, or employability. "
             "Return JSON {\"comments\": 2-3 sentences of feedback, \"rewrite\": a short model outline of a stronger answer}.",
-            f"Category: {category}\nQuestion: {question.question_text}\nKey points: {reference}\nAnswer: {answer[:2500]}\n"
-            f"Model assessment: {comment}", task="feedback", schema=FEEDBACK_SCHEMA,
+            f"Category: {category}\nQuestion: {question.question_text}\nKey points: {reference}\n{reported_facts(question)}"
+            f"Answer: {answer[:2500]}\nModel assessment: {comment}", task="feedback", schema=FEEDBACK_SCHEMA,
         )
         if isinstance(llm, dict):
             if not drifted:  # the off-topic verdict is not the feedback writer's to soften
@@ -212,12 +222,13 @@ def score_answer(question, response, category: str) -> AnswerScore:
     llm = complete_json(
         "You assess one answer from a mock interview for practice feedback. Score it from 0 to 100 on each criterion of "
         f"this rubric:\n{rubric_text()}\n"
-        "Judge only the answer text against the question and key points. Do not infer personality, emotion, honesty, or "
+        "Judge only the answer text against the question and key points (and the reported facts, when given: they are "
+        "current, so do not mark an answer wrong for agreeing with them). Do not infer personality, emotion, honesty, or "
         "employability. Be specific and supportive. "
         "Return JSON {\"relevance\", \"accuracy\", \"completeness\", \"subject_knowledge\", \"clarity\", \"communication\" "
         "(numbers), \"comments\" (2-3 sentences of feedback), \"rewrite\" (a short model outline of a stronger answer)}.",
         f"Category: {category}\nQuestion: {question.question_text}\nKey points: {question.reference_points or '(not provided)'}\n"
-        f"Answer: {answer[:2500]}", task="evaluation", schema=EVALUATION_SCHEMA,
+        f"{reported_facts(question)}Answer: {answer[:2500]}", task="evaluation", schema=EVALUATION_SCHEMA,
     )
     if isinstance(llm, dict):
         try:

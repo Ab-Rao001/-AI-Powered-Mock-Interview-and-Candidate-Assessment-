@@ -6,6 +6,7 @@ import { Empty } from './components/ui'
 import NotificationCenter from './components/NotificationCenter'
 import LiveProgress from './components/LiveProgress'
 import AuthScreen from './pages/AuthScreen'
+import LandingPage from './pages/LandingPage'
 import LegalPage from './pages/LegalPage'
 import TermsUpdate from './components/TermsUpdate'
 import HomePage from './pages/HomePage'
@@ -87,6 +88,7 @@ function App() {
   // Loading from the API is an external sync; state is only set after the requests resolve.
   // oxlint-disable-next-line react/set-state-in-effect
   useEffect(() => { if (token) loadWorkspace() }, [token, loadWorkspace])
+  useEffect(() => { if (token) document.title = 'InterviewAI' }, [token])  // the signed-out screens set their own
   useEffect(() => {
     const root = document.documentElement
     const theme = user?.theme || 'auto'
@@ -102,7 +104,7 @@ function App() {
     if (!verifyToken || location.pathname !== '/verify') return
     request('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token: verifyToken }) })
       .then(result => { signIn(result); navigate('/', { replace: true }); notify('Email verified. Welcome to InterviewAI.') })
-      .catch(e => { setError(e.message); navigate('/', { replace: true }) })
+      .catch(e => { setError(e.message); navigate('/login', { replace: true }) })
   }, [location.pathname, location.search, navigate, notify, signIn, setError])
 
   const logout = () => { signOut(); navigate('/') }
@@ -146,7 +148,11 @@ function App() {
   }
 
   if (location.pathname === '/privacy' || location.pathname === '/terms') return <LegalPage kind={location.pathname.slice(1)} />
-  if (!token) return <AuthScreen onAuthenticated={signIn} error={error} clearError={() => setError('')} />
+  // Signed out: the landing page at "/" (unless there is a message to show, such as an expired session), the sign-in
+  // screen everywhere else (/login, /signup, /reset, and app addresses opened without a session).
+  if (!token) return location.pathname === '/' && !error
+    ? <LandingPage onNavigate={navigate} />
+    : <AuthScreen onAuthenticated={signIn} error={error} clearError={() => setError('')} />
 
   const openReport = id => navigate(`/reports/${id}`)
   const openInterview = id => navigate(`/session/${id}`)

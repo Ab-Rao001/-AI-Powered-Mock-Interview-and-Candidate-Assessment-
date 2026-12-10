@@ -1,9 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { request } from '../lib/api'
 import { Field } from '../components/ui'
 
 export default function AuthScreen({ onAuthenticated, error, clearError }) {
-  const [mode, setMode] = useState(() => window.location.pathname === '/reset' && new URLSearchParams(window.location.search).has('token') ? 'reset' : 'login')
+  const navigate = useNavigate()
+  const [mode, setMode] = useState(() => {
+    const path = window.location.pathname
+    if (path === '/reset' && new URLSearchParams(window.location.search).has('token')) return 'reset'
+    return path === '/signup' ? 'register' : 'login'
+  })
+  // Sign-in and sign-up have their own addresses, so the landing page and search results can link to them.
+  const switchTo = next => {
+    setMode(next); setLocalError(''); setNotice('')
+    if (next === 'login' || next === 'register') navigate(next === 'login' ? '/login' : '/signup', { replace: true })
+  }
   const [notice, setNotice] = useState('')
   const [form, setForm] = useState({ full_name: '', email: '', password: '' })
   const [busy, setBusy] = useState(false)
@@ -60,7 +71,7 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
       } else if (mode === 'reset') {
         const resetToken = new URLSearchParams(window.location.search).get('token')
         await request('/auth/reset-password', { method: 'POST', body: JSON.stringify({ token: resetToken, password: form.password, captcha_token: captchaToken }) })
-        setMode('login'); window.history.replaceState({}, '', '/'); setNotice('Password updated. Sign in with your new password.')
+        setMode('login'); navigate('/login', { replace: true }); setNotice('Password updated. Sign in with your new password.')
       } else {
         const result = await request('/auth/login', { method: 'POST', body: JSON.stringify({ email: form.email, password: form.password, captcha_token: captchaToken }) })
         onAuthenticated(result)
@@ -75,14 +86,53 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
     }
   }
   useEffect(() => { const handler = e => setLocalError(e.detail); window.addEventListener('auth-error', handler); return () => window.removeEventListener('auth-error', handler) }, [])
-  return <div className="auth-layout"><section className="auth-promo"><div className="brand promo-brand"><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span></span></div><div className="promo-copy"><div className="eyebrow">YOUR NEXT CHAPTER STARTS HERE</div><h1>Make practice<br />your advantage.</h1><p>A thoughtful space to prepare for the interview you want, one answer at a time.</p><div className="promo-points"><div><span>01</span> Questions shaped around your role</div><div><span>02</span> Feedback you can act on</div><div><span>03</span> Progress saved as you grow</div></div></div><div className="promo-foot">Built for candidates preparing across Pakistan.</div></section><section className="auth-panel"><div className="auth-card"><div className="eyebrow">CANDIDATE ACCOUNT</div><h2>{mode === 'register' ? 'Create your account' : mode === 'forgot' || mode === 'reset' ? 'Reset your password' : 'Welcome back'}</h2><p className="muted">{mode === 'register' ? 'Start building confidence with practice that fits your goals.' : mode === 'reset' ? 'Choose a new password for your account.' : 'Sign in to continue your preparation.'}</p>{(error || localError) && <div className="alert">{error || localError}</div>}{notice && <div className="notice">{notice}</div>}<form onSubmit={submit}>
-    {mode === 'register' && <Field label="Full name"><input name="full_name" required minLength="2" autoComplete="name" value={form.full_name} onChange={set} placeholder="Your name" /></Field>}
-    <Field label="Email address"><input type="email" name="email" required autoComplete="email" value={form.email} onChange={set} placeholder="you@example.com" /></Field>
-    {mode !== 'forgot' && <Field label="Password"><input type="password" name="password" required minLength="8" autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'} value={form.password} onChange={set} placeholder="At least 8 characters" /></Field>}
-    {mode === 'register' && <label className="terms-check"><input type="checkbox" required checked={accepted} onChange={e => setAccepted(e.target.checked)} /><span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and the <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span></label>}
-    {security.captcha_required && <div className="captcha-wrap"><div ref={captchaElement}/><small>Protected by Cloudflare Turnstile.</small></div>}
-    <button className="button primary full" disabled={busy || (mode === 'reset' && !new URLSearchParams(window.location.search).get('token'))}>{busy ? 'Please wait…' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'reset' ? 'Update password' : 'Sign in'} <span>→</span></button></form>
-    <div className="auth-switch">{mode === 'login' ? <><button onClick={() => { setMode('forgot'); setLocalError('') }}>Forgot password?</button><span>New here? <button onClick={() => { setMode('register'); setLocalError('') }}>Create account</button></span></> : <button onClick={() => { setMode('login'); setLocalError('') }}>← Back to sign in</button>}</div>
-    <div className="auth-legal"><a href="/privacy">Privacy Policy</a><span>·</span><a href="/terms">Terms of Service</a></div>
-  </div></section></div>
+  const title = mode === 'register' ? 'Create your account' : mode === 'forgot' || mode === 'reset' ? 'Reset your password' : 'Welcome back'
+  const subtitle = {
+    register: 'Practice interviews for the role you want and see exactly what to improve.',
+    forgot: 'Enter your account email and we will send you a reset link.',
+    reset: 'Choose a new password for your account.',
+  }[mode] || 'Sign in to continue your preparation.'
+  useEffect(() => { document.title = `${mode === 'register' ? 'Create your account' : mode === 'login' ? 'Sign in' : 'Reset your password'} | InterviewAI` }, [mode])
+  const action = mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'reset' ? 'Update password' : 'Sign in'
+  return <div className="auth-layout">
+    <section className="auth-promo">
+      <a className="brand" href="/" onClick={e => { e.preventDefault(); navigate('/') }}><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span></span></a>
+      <div className="promo-copy">
+        <div className="eyebrow">Mock interview practice</div>
+        <h1>Make practice your advantage.</h1>
+        <p>Prepare for the interview you want, one answer at a time.</p>
+        <ul className="promo-points">
+          <li><span>01</span>Questions shaped around your role</li>
+          <li><span>02</span>Feedback you can act on</li>
+          <li><span>03</span>Progress saved as you grow</li>
+        </ul>
+      </div>
+      <div className="promo-foot">Built for candidates preparing across Pakistan.</div>
+    </section>
+    <section className="auth-panel">
+      <div className="auth-card">
+        <div className="eyebrow">Candidate account</div>
+        <h2>{title}</h2>
+        <p className="auth-sub">{subtitle}</p>
+        {(error || localError) && <div className="alert" role="alert">{error || localError}</div>}
+        {notice && <div className="notice" role="status">{notice}</div>}
+        <form onSubmit={submit}>
+          {mode === 'register' && <Field label="Full name"><input name="full_name" required minLength="2" autoComplete="name" value={form.full_name} onChange={set} placeholder="Your name" /></Field>}
+          <Field label="Email address"><input type="email" name="email" required autoComplete="email" value={form.email} onChange={set} placeholder="you@example.com" /></Field>
+          {mode !== 'forgot' && <Field label="Password"><input type="password" name="password" required minLength="8" autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'} value={form.password} onChange={set} placeholder="At least 8 characters" /></Field>}
+          {mode === 'register' && <label className="terms-check"><input type="checkbox" required checked={accepted} onChange={e => setAccepted(e.target.checked)} /><span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and the <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span></label>}
+          {security.captcha_required && <div className="captcha-wrap"><div ref={captchaElement} /><small>Protected by Cloudflare Turnstile.</small></div>}
+          <button className="button primary full" disabled={busy || (mode === 'reset' && !new URLSearchParams(window.location.search).get('token'))}>{busy ? 'Please wait…' : action} <span aria-hidden="true">→</span></button>
+        </form>
+        <div className="auth-switch">
+          {mode === 'login'
+            ? <><button type="button" onClick={() => switchTo('forgot')}>Forgot password?</button><span>New here? <button type="button" onClick={() => switchTo('register')}>Create an account</button></span></>
+            : mode === 'register'
+              ? <span>Already have an account? <button type="button" onClick={() => switchTo('login')}>Sign in</button></span>
+              : <button type="button" onClick={() => switchTo('login')}>← Back to sign in</button>}
+        </div>
+        <div className="auth-legal"><a href="/privacy">Privacy Policy</a><span aria-hidden="true">·</span><a href="/terms">Terms of Service</a></div>
+      </div>
+    </section>
+  </div>
 }

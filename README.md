@@ -68,7 +68,7 @@ Open the Vite URL (normally [http://localhost:5173](http://localhost:5173)). Its
 | `SECRET_KEY` | JWT signing secret. Production startup rejects the placeholder or short secrets. |
 | `DATABASE_URL` | SQLAlchemy connection string; local SQLite by default, Compose PostgreSQL configured automatically. |
 | `EXPOSE_DEV_TOKENS` | Returns verification/reset links only for local development; must be `false` in production. |
-| `PUBLIC_APP_URL`, `CORS_ORIGINS` | Deployed web origin and allowed browser origins. |
+| `PUBLIC_APP_URL`, `CORS_ORIGINS` | Deployed web origin and allowed browser origins. Links in verification and reset emails start with `PUBLIC_APP_URL` (`http://localhost:5173` with `start-local.ps1`, `http://localhost:8080` with Docker). The web build also reads it for the landing page's canonical link, social preview tags, structured data and `sitemap.xml`. |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LLM_TIMEOUT_SECONDS` | Optional LLM integrations (Gemini is used first if both are set). Without a key the app uses its question bank and rule-based scoring, and reports say so. |
 | `OLLAMA_URL`, `OLLAMA_MAIN_MODEL`, `OLLAMA_LIGHT_MODEL`, `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_THREADS`, `OLLAMA_PARALLEL` | Local language models via Ollama (default Qwen3-4B and Gemma 3 4B), tried before Gemini/OpenAI. Empty `OLLAMA_URL` disables them. `OLLAMA_PARALLEL` is how many requests Ollama runs at once (1 on a CPU); while it is busy, follow-ups use template wording instead of waiting. |
 | `ANSWER_SCORER` | `model` (default: trained classifier scores, LLM writes feedback) or `llm` (Qwen scores all criteria; use after a fine-tune that beats the classifier). With `llm`, answers under 8 words or judged off-topic by the classifier are capped at the classifier's scores. With either setting, an answer to a different question is capped (see "How the AI features stay grounded"). |
@@ -181,6 +181,8 @@ Backend tests always use a fresh temporary SQLite database and temporary upload 
 GitHub Actions runs the backend suite plus frontend lint and build on pushes and pull requests.
 
 ## Deployment notes
+
+Signed-out visitors see a public landing page at `/`; sign-in and sign-up are at `/login` and `/signup`. `npm run build` renders the landing page into `dist/index.html` as plain HTML, so search engines and link previews read it without running JavaScript (`scripts/prerender.mjs`). Every other address is served `dist/app.html`, the plain app shell (`frontend/nginx.conf`). Set `PUBLIC_APP_URL` to the site's https address before building, so the build can write the canonical link and sitemap. Docker Compose passes it from `.env`. Edit the landing text in `frontend/src/lib/landingContent.js`; every statement there must describe what the app really does.
 
 Production mode requires a strong secret, PostgreSQL, SMTP credentials, a public HTTPS app URL, and non-local CORS origins. Configure TLS at the deployment platform and schedule `scripts/backup.py`. The Compose stack is a reproducible local stack, not a hardened public deployment. Camera/facial analysis and a separate native mobile app are not implemented; see `IMPLEMENTATION_STATUS.md`.
 

@@ -42,7 +42,7 @@ To start everything at once (Ollama with the local models, the API and the web a
 .\scripts\start-local.ps1
 ```
 
-On the first run, add `-PullModels` to download Qwen3-4B and Gemma 3 4B (about 5.5 GB). Settings > AI engine in the app shows which models are active. Or start the parts yourself.
+On the first run, add `-PullModels` to download Qwen3-4B and Gemma 3 4B (about 5.5 GB). Settings > AI engine in the app shows which models are active. Run it again after editing `.env`: it stops the API that is already running (on Windows a second server could otherwise share port 8000 and keep the old settings) and starts it with the new ones; a running web app is left as it is. Or start the parts yourself.
 
 Run the backend in one terminal:
 
@@ -78,7 +78,8 @@ Open the Vite URL (normally [http://localhost:5173](http://localhost:5173)). Its
 | `ML_ENABLED`, `ML_CACHE_DIR` | Local trained models (default on). The embedding model (~90 MB) is downloaded into `backend/ml/cache` on first use; the Docker image includes it. |
 | `HTTP_CONTACT` | Your project URL or an email, sent in the User-Agent of outgoing requests. Wikipedia rejects automated requests without a contact, so live Wikipedia research needs it. |
 | `TAVILY_API_KEY` | Optional live web search for role research, restricted to official/authoritative domains. Without it, research uses Wikipedia (technical roles) and curated references labelled as such. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification, password reset and notification delivery. Required for production startup. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email verification, password reset and notification delivery. Required for production startup. Email counts as set up only when the password is present too. Gmail (free, about 500 emails a day): `smtp.gmail.com`, port 587, the Gmail address as `SMTP_USER` and in `SMTP_FROM` (e.g. `"InterviewAI <you@gmail.com>"`), and an app password (Google Account > Security > 2-Step Verification on > App passwords), not the normal password. Check it with `python scripts\send_test_email.py you@example.com`. |
+| `CAPTCHA_REQUIRED`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile on sign-up, sign-in and password reset (free; create a widget for your domain in the Cloudflare dashboard). Required in production. To try the flow locally, Cloudflare's published test keys always pass: site key `1x00000000000000000000AA`, secret `1x0000000000000000000000000000000AA`. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose's local PostgreSQL credentials. |
 | `MAX_UPLOAD_BYTES` | Maximum upload size (default 10 MB). |
 

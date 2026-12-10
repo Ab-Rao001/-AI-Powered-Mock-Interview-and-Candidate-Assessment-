@@ -87,3 +87,18 @@ def test_export_contains_answers_and_scores():
     assert answered[0]["answer"]["scores"], "the export includes how each answer was scored"
     assert exported["assessment"]["overall_score"] is not None
     assert "password_hash" not in str(data)
+
+
+def test_email_counts_as_configured_only_with_a_password(monkeypatch):
+    from app.config import settings
+    from app.legal import legal_facts
+    from app.services import mail
+
+    monkeypatch.setattr(settings, "smtp_host", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "smtp_user", "owner@example.com")
+    monkeypatch.setattr(settings, "smtp_password", "")
+    assert not mail.configured()
+    assert legal_facts()["email"] is False  # the policy must not promise emails that cannot be sent
+    assert mail.send_email("someone@example.com", "s", "b") is False
+    monkeypatch.setattr(settings, "smtp_password", "app-password")
+    assert mail.configured() and legal_facts()["email"] is True

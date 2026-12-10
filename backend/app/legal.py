@@ -5,6 +5,7 @@ services receive data depends on the configuration, so those parts come from her
 Bump TERMS_VERSION when either document changes in substance; every account is then asked to accept again.
 """
 from app.config import settings
+from app.services import mail
 
 TERMS_VERSION = "2026-12-10"
 
@@ -24,5 +25,5 @@ def legal_facts() -> dict:
         "cloud_ai": cloud_ai,
         "web_search": bool(settings.tavily_api_key),
         "captcha": bool(settings.captcha_required and settings.turnstile_site_key),
-        "email": bool(settings.smtp_host),
+        "email": mail.configured(),
     }

@@ -71,8 +71,30 @@ if ($running -and $ollama) {
     }
 }
 
+# Processes listening on a port, including sockets whose owner has exited while a child still holds them
+# (uvicorn --reload on Windows), which Get-NetTCPConnection does not list.
+function Get-PortOwners($port) {
+    netstat -ano | Select-String "^\s*TCP\s+\S+:$port\s+\S+\s+LISTENING\s+(\d+)" | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+}
+
 # 2. API
 Step 'API (http://127.0.0.1:8000)'
+# An API left running would keep serving the old .env settings: Windows lets a second server listen on the same
+# port, and requests can reach either. Stop it, and its worker processes, so this start uses the current settings.
+$owners = @(Get-PortOwners 8000)
+if ($owners) {
+    $old = @(Get-CimInstance Win32_Process | Where-Object { $owners -contains $_.ProcessId -or $owners -contains $_.ParentProcessId })
+    $parents = @($old | ForEach-Object { $_.ParentProcessId })
+    $old += @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*uvicorn app.main:app*' -and ($parents -contains $_.ProcessId) })
+    $old += @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*WindowTitle = 'InterviewAI - API'*" })  # its window
+    if ($DryRun) { Write-Host "    stop the API already running (process $($owners -join ', '))" }
+    else {
+        foreach ($p in $old) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 800
+        if (Get-PortOwners 8000) { throw 'Port 8000 is still in use. Close the old "InterviewAI - API" window, then run this again.' }
+        Write-Host "    Stopped the API that was already running, so the current .env settings apply."
+    }
+}
 if ($DryRun) { Write-Host '    python scripts\migrate.py (apply database migrations)' } else { & $python (Join-Path $root 'scripts\migrate.py') | Out-Host }
 Start-Window 'InterviewAI - API' "& '$python' -m uvicorn app.main:app --app-dir backend --reload --port 8000" $root
 
@@ -82,6 +104,7 @@ $frontend = Join-Path $root 'frontend'
 if (-not (Test-Path (Join-Path $frontend 'node_modules'))) {
     if ($DryRun) { Write-Host '    npm ci (first run)' } else { Push-Location $frontend; npm ci; Pop-Location }
 }
-Start-Window 'InterviewAI - Web' 'npm run dev' $frontend
+if (Get-PortOwners 5173) { Write-Host '    The web app is already running; it reloads changes by itself.' }
+else { Start-Window 'InterviewAI - Web' 'npm run dev' $frontend }
 
 Step 'Started. Open http://localhost:5173 (Settings > AI engine shows which models are active).'

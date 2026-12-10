@@ -98,13 +98,13 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
     <section className="auth-promo">
       <a className="brand" href="/" onClick={e => { e.preventDefault(); navigate('/') }}><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span></span></a>
       <div className="promo-copy">
-        <div className="eyebrow">Mock interview practice</div>
+        <div className="eyebrow">Mock interviews for Pakistan</div>
         <h1>Make practice your advantage.</h1>
-        <p>Prepare for the interview you want, one answer at a time.</p>
+        <p>For CSS, PMS, FPSC and PPSC panels and for jobs in tech and business, one answer at a time.</p>
         <ul className="promo-points">
-          <li><span>01</span>Questions shaped around your role</li>
-          <li><span>02</span>Feedback you can act on</li>
-          <li><span>03</span>Progress saved as you grow</li>
+          <li><span>01</span>Panel practice: Pakistan Affairs, current affairs, situational judgement</li>
+          <li><span>02</span>Job interviews: technical, behavioural and coding</li>
+          <li><span>03</span>Feedback you can act on, and progress saved as you grow</li>
         </ul>
       </div>
       <div className="promo-foot">Built for candidates preparing across Pakistan.</div>

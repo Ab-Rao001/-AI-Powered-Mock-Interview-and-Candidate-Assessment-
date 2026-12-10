@@ -119,7 +119,6 @@
 .lp-hero h1{font:800 clamp(38px,5vw,62px)/1.05 Manrope,sans-serif;letter-spacing:-.04em;margin:16px 0 20px;color:var(--l-ink)}
 .lp-lead{font-size:19px;line-height:1.6;color:var(--l-muted);max-width:560px}
 .lp-cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:32px}
-.lp-note{margin-top:16px;font-size:14px;color:var(--l-muted)}
 .lp-sample{margin:0;background:var(--l-card);border:1px solid var(--l-line);border-radius:20px;padding:26px;box-shadow:0 24px 60px rgba(16,60,72,.12)}
 .lp-sample-head{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:13px;color:var(--l-muted)}
 .lp-tag{font:700 12px Manrope,sans-serif;color:var(--l-teal);background:var(--l-chip);padding:5px 10px;border-radius:999px}
@@ -139,12 +138,10 @@
 .lp-steps{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
 .lp-steps li{background:var(--l-card);border:1px solid var(--l-line);border-radius:16px;padding:28px}
 .lp-step-no{display:inline-grid;place-items:center;width:42px;height:42px;border-radius:12px;background:var(--l-chip);color:var(--l-teal);font:800 15px Manrope,sans-serif;margin-bottom:18px}
-.lp-steps p,.lp-features p,.lp-track p{margin-top:10px;color:var(--l-muted);font-size:16px}
-.lp-tracks{display:grid;grid-template-columns:1fr 1fr;gap:22px}
-.lp-track{background:var(--l-card);border:1px solid var(--l-line);border-radius:18px;padding:32px}
+.lp-steps p,.lp-features p,.lp-gov-roles p{margin-top:10px;color:var(--l-muted);font-size:16px}
 .lp-chips{list-style:none;padding:0;margin:20px 0 0;display:flex;flex-wrap:wrap;gap:8px}
 .lp-chips li{font-size:14px;font-weight:600;color:var(--l-teal);background:var(--l-chip);padding:6px 12px;border-radius:999px}
-.lp-features{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.lp-features{display:grid;grid-template-columns:repeat(4,1fr);gap:22px}
 .lp-features article{padding:26px;border-radius:16px;border:1px solid var(--l-line);background:var(--l-card)}
 .lp-trust{background:linear-gradient(155deg,#10546d,#0f3646 85%);color:#fff}
 .lp-trust .lp-eyebrow{color:#9fd6dc}
@@ -174,9 +171,40 @@
 html{scroll-behavior:smooth}
 .landing section[id]{scroll-margin-top:80px}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+.lp-sample-tabs{display:flex;gap:4px;padding:4px;margin:-6px 0 18px;border-radius:12px;background:var(--l-tint)}
+.lp-sample-tabs button{flex:1;border:0;border-radius:9px;padding:9px 10px;background:transparent;color:var(--l-muted);font:700 14px Manrope,sans-serif;cursor:pointer}
+.lp-sample-tabs button.active{background:var(--l-card);color:var(--l-teal);box-shadow:0 1px 4px rgba(16,60,72,.12)}
+.lp-sample-tip+.lp-sample-tip{margin-top:10px}
+.lp-paths{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:26px;font-size:14px;color:var(--l-muted)}
+.lp-paths span{margin-right:4px}
+.lp-paths a{font-weight:700;color:var(--l-teal);background:var(--l-chip);padding:6px 12px;border-radius:999px}
+.lp-paths a:hover{text-decoration:underline}
+.lp-section-head>p{margin-top:14px;font-size:17px;color:var(--l-muted)}
+.lp-wide-head{max-width:760px}
+.lp-gov{background:var(--l-tint);border-top:1px solid var(--l-line);border-bottom:1px solid var(--l-line)}
+.lp-gov-roles{display:grid;grid-template-columns:repeat(4,1fr);gap:18px}
+.lp-gov-roles article{background:var(--l-card);border:1px solid var(--l-line);border-top:4px solid #176b87;border-radius:16px;padding:24px}
+.lp-gov-roles h3{font-size:18px}
+.lp-gov-roles p{font-size:15px}
+.lp-gov-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:48px;margin-top:56px;align-items:start}
+.lp-sub-title{margin-bottom:18px}
+.lp-topics{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+.lp-topics li{display:grid;grid-template-columns:190px 1fr;gap:16px;padding:16px 18px;background:var(--l-card);border:1px solid var(--l-line);border-radius:14px}
+.lp-topics b{font:800 14px/1.4 Manrope,sans-serif;color:var(--l-teal)}
+.lp-topics span{font-size:15px;line-height:1.55;color:var(--l-ink)}
+.lp-practice{list-style:none;padding:0;margin:0;display:grid;gap:18px}
+.lp-practice li{display:grid;gap:4px;padding-left:20px;border-left:3px solid #2a8aa0}
+.lp-practice b{font:800 16px Manrope,sans-serif;color:var(--l-ink)}
+.lp-practice span{font-size:15px;color:var(--l-muted)}
+.lp-section-cta{margin-top:28px}
+.lp-tech-grid{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:48px;align-items:start}
+.lp-tech-grid .lp-section-head{margin-bottom:0}
+.lp-tech-cards{display:grid;gap:18px}
+.lp-tech-cards article{background:var(--l-card);border:1px solid var(--l-line);border-radius:16px;padding:24px}
+.lp-tech-cards .lp-chips{margin-top:14px}
 /* A signed-in visitor gets the app, not the prerendered landing page: hidden until the app replaces it. */
 .has-session .landing[data-static]{display:none}
-@media(max-width:960px){.lp-links{display:none}.lp-hero{padding:48px 0 64px}.lp-hero-grid,.lp-trust-grid{grid-template-columns:1fr;gap:40px}.lp-steps,.lp-features{grid-template-columns:1fr 1fr}.lp-section{padding:64px 0}}
-@media(max-width:640px){.lp-wrap{width:min(1160px,100% - 32px)}.lp-nav{height:60px;gap:12px}.lp-actions{gap:12px}.lp-actions .button{padding:9px 14px;font-size:14px}.lp-hero h1{font-size:36px}.lp-lead{font-size:17px}.lp-steps,.lp-features,.lp-tracks{grid-template-columns:1fr}.lp-bars li{grid-template-columns:110px 1fr 28px}.lp-section{padding:56px 0}.lp-cta .button{flex:1 1 100%}}
+@media(max-width:960px){.lp-links{display:none}.lp-hero{padding:48px 0 64px}.lp-hero-grid,.lp-trust-grid,.lp-gov-grid,.lp-tech-grid{grid-template-columns:1fr;gap:40px}.lp-steps,.lp-features,.lp-gov-roles{grid-template-columns:1fr 1fr}.lp-section{padding:64px 0}}
+@media(max-width:640px){.lp-wrap{width:min(1160px,100% - 32px)}.lp-nav{height:60px;gap:12px}.lp-actions{gap:12px}.lp-actions .button{padding:9px 14px;font-size:14px}.lp-hero h1{font-size:36px}.lp-lead{font-size:17px}.lp-steps,.lp-features,.lp-gov-roles{grid-template-columns:1fr}.lp-topics li{grid-template-columns:1fr;gap:4px}.lp-bars li{grid-template-columns:110px 1fr 28px}.lp-section{padding:56px 0}.lp-cta .button{flex:1 1 100%}}
 .lp-short{display:none}
 @media(max-width:480px){.lp-long{display:none}.lp-short{display:inline}.lp-brand{font-size:17px}.lp-brand .brand-mark{width:30px;height:30px}}

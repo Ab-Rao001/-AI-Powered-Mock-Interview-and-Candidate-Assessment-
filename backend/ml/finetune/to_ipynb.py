@@ -38,7 +38,9 @@ def main() -> None:
         notebook = {
             "nbformat": 4, "nbformat_minor": 5,
             "metadata": {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"},
-                         "language_info": {"name": "python"}, "accelerator": "GPU", "colab": {"gpuType": "T4"}},
+                         "language_info": {"name": "python"}, "accelerator": "GPU", "colab": {"gpuType": "T4"},
+                         "kaggle": {"accelerator": "nvidiaTeslaT4", "isInternetEnabled": True, "isGpuEnabled": True,
+                                    "language": "python", "sourceType": "notebook", "dataSources": []}},
             "cells": cells(path.read_text(encoding="utf-8")),
         }
         out = path.with_suffix(".ipynb")

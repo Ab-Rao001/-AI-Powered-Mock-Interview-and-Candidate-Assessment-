@@ -21,7 +21,11 @@
 # the reported facts), not the news itself: the app reads fresh news at run time. Without a previous fine-tune
 # the full pipeline runs, and it includes the current-affairs data.
 #
-# On Kaggle: turn on Internet and *GPU T4 x2*; files are kept in `/kaggle/working`.
+# **On Kaggle** (when Colab gives no GPU): *Settings > Accelerator > GPU T4 x2* and *Internet on* (both need a
+# phone-verified account). Running cells in the editor makes a **quick test** (about an hour); **Save Version > Save &
+# Run All** then makes the full run in the background, without the browser (about 4-5 hours of the 12-hour limit).
+# Kaggle starts each run empty, so this is always the whole pipeline; download the model from the version's
+# **Output** tab. One of the two T4s is used, as on Colab.
 #
 # At the end, download the `.gguf` file and on your PC run
 # `python ml/finetune/install_ollama_model.py <path-to-gguf>` (see `backend/ml/finetune/README.md`).
@@ -30,15 +34,20 @@
 REPO = "https://github.com/Ab-Rao001/-AI-Powered-Mock-Interview-and-Candidate-Assessment-.git"
 BRANCH = "main"
 TEACHER = "Qwen/Qwen3-14B-AWQ"     # "Qwen/Qwen3-8B-AWQ" is about twice as fast, slightly weaker
-QUICK_TEST = False                 # True: 40 teacher drafts and a short evaluation, to check the setup first
+QUICK_TEST = None                  # True: 40 teacher drafts and a short evaluation, to check the setup first;
+                                   # None: a quick test only in Kaggle's editor, the full run everywhere else
 UPDATE = True                      # True: add current-affairs training to the fine-tune already in this Drive folder
 
 # %%
 import os
+import shutil
 import subprocess
 import sys
 
 IN_COLAB = "google.colab" in sys.modules
+KAGGLE_RUN = os.environ.get("KAGGLE_KERNEL_RUN_TYPE", "")  # "Interactive" in Kaggle's editor, "Batch" under Save & Run All
+if QUICK_TEST is None:
+    QUICK_TEST = KAGGLE_RUN == "Interactive"
 if IN_COLAB:
     from google.colab import drive
     drive.mount("/content/drive")
@@ -53,6 +62,9 @@ BACKEND = os.path.join(CODE, "backend")
 FT = os.path.join(BACKEND, "ml", "finetune")
 ENV = {**os.environ, "ML_ENABLED": "true", "OLLAMA_URL": "", "WHISPER_ENABLED": "false",
        "HTTP_CONTACT": REPO.removesuffix(".git"), "TEACHER": TEACHER, "PYTHONUNBUFFERED": "1"}
+if KAGGLE_RUN:
+    # Kaggle's T4 x2: use one T4, exactly as on Colab (the teacher and Unsloth were checked on a single T4).
+    ENV["CUDA_VISIBLE_DEVICES"] = "0"
 
 
 def run(*cmd, cwd=BACKEND):
@@ -86,6 +98,9 @@ else:
     run("git", "clone", "--depth", "1", "--branch", BRANCH, REPO, CODE, cwd=WORK)
 print("GPU:", subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
                              capture_output=True, text=True).stdout.strip() or "none (select a GPU runtime)")
+for place in sorted({WORK, "/tmp"}):
+    print(f"Free disk at {place}: {shutil.disk_usage(place).free / 1e9:.0f} GB")
+print("Run:", "QUICK TEST (40 drafts, short evaluation)" if QUICK_TEST else "full")
 PREVIOUS = os.path.join(FT, "out", "lora_adapter", "adapter_model.safetensors")
 MODE = "update" if UPDATE and os.path.exists(PREVIOUS) and os.path.exists(os.path.join(FT, "data", "train.jsonl")) else "full"
 print("Mode:", MODE, "(continuing from the previous fine-tune)" if MODE == "update" else "(the whole pipeline)")
@@ -162,3 +177,8 @@ print(f"\nModel: {gguf} ({os.path.getsize(gguf) / 1e9:.2f} GB)")
 if IN_COLAB:
     print("Download it from Google Drive: MyDrive > interviewai_finetune > repo > backend > ml > finetune > "
           + ("out > update" if MODE == "update" else "out"))
+elif KAGGLE_RUN:
+    print("Download it from this version's Output tab: interviewai_finetune/repo/backend/ml/finetune/"
+          + ("out/update/" if MODE == "update" else "out/") + os.path.basename(gguf))
+if QUICK_TEST:
+    print("This was a QUICK TEST: the model above is not for use. Make the full run next.")

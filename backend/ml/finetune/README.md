@@ -26,6 +26,19 @@ Qwen3-8B was the first choice, but on this project's target hardware (no NVIDIA 
 6. Set `OLLAMA_MAIN_MODEL=interviewai-qwen3-4b` in `.env` and restart the API. Settings > AI engine
    then shows "(fine-tuned for InterviewAI)". To undo, set it back to `qwen3:4b`.
 
+**On Kaggle**, when Colab answers "Cannot connect to GPU backend" (its free usage limit):
+
+1. Kaggle > Create > New Notebook > File > Import Notebook, and give it the same notebook.
+2. Settings: Accelerator **GPU T4 x2**, **Internet on** (both need a phone-verified Kaggle account).
+3. Run all cells in the editor: that is a **quick test** (`QUICK_TEST = None` means a test in Kaggle's editor) of about
+   an hour, which checks installs, the teacher, training and the GGUF export on Kaggle's machine.
+4. **Save Version > Save & Run All (Commit)**: the full run, in the background with the browser closed, about 4-5
+   hours of Kaggle's 12-hour limit. Kaggle starts every run empty, so it is always the whole pipeline (with the
+   current-affairs data), never an update of a model on Google Drive.
+5. Download the `.gguf` from that version's **Output** tab and install it as in steps 5-6 above.
+
+One of the two T4s is used, as on Colab (`CUDA_VISIBLE_DEVICES=0`).
+
 The notebook clones this repository and runs these scripts, each in its own environment so the
 app's, vLLM's and Unsloth's pinned packages never clash. They can also be run by hand from `backend/`:
 

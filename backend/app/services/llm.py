@@ -6,9 +6,10 @@ Providers, in order of preference:
    project assigned it, e.g. Qwen3 for CV analysis and question generation, Gemma 3 for
    topic extraction and report summaries. Fine-tuned models are used by changing the model
    names in the settings (``OLLAMA_MAIN_MODEL`` / ``OLLAMA_LIGHT_MODEL``).
-2. **Gemini**, then any **OpenAI-compatible** API (OpenAI, or free tiers such as Groq, OpenRouter or Mistral
-   through ``OPENAI_BASE_URL``), if an API key is configured. With ``CLOUD_WHEN_LOCAL_BUSY`` (default), a request
-   also goes to the cloud when the local model is already working, instead of waiting in line.
+2. **Cloud models** whose keys are set, in ``CLOUD_ORDER`` (default Groq, OpenRouter, Gemini, then any
+   OpenAI-compatible API): when the local model is down, fails, or (``CLOUD_WHEN_LOCAL_BUSY``) is already working.
+   A provider that refuses or times out is rested for a while and the next one is tried. A free Gemini key never
+   receives personal text (CVs, uploads, answers): Google may use free-tier data to improve its products.
 
 Every caller must handle ``None``: it means no provider is available or the call failed,
 and the caller falls back to the trained models or rule-based behaviour.
@@ -59,6 +60,12 @@ CLOUD_NAMES = {
     "api.x.ai": "xAI", "generativelanguage.googleapis.com": "Google Gemini",
 }
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# Tasks whose prompts carry the candidate's own text (CV, uploads, answers). Question writing passes it explicitly.
+PERSONAL_TASKS = {"cv_analysis", "evaluation", "feedback", "follow_up", "summary", "topics"}
+# Seconds a cloud provider is skipped after refusing (429: limit reached) or failing, so others are tried first.
+REST_SECONDS = {429: 120}
+DEFAULT_REST_SECONDS = 30
+_resting: dict[str, float] = {}
 
 
 def openai_compatible_name(short: bool = False) -> str:
@@ -69,31 +76,65 @@ def openai_compatible_name(short: bool = False) -> str:
     return CLOUD_NAMES.get(host, host)
 
 
+def _cloud(provider: str) -> dict:
+    """Key, model, address and display name of a cloud provider."""
+    return {
+        "groq": {"key": settings.groq_api_key, "model": settings.groq_model, "url": "https://api.groq.com/openai/v1",
+                 "name": "Groq", "short": "Groq"},
+        "openrouter": {"key": settings.openrouter_api_key, "model": settings.openrouter_model,
+                       "url": "https://openrouter.ai/api/v1", "name": "OpenRouter", "short": "OpenRouter",
+                       # Only providers that do not store the text or train on it (OpenRouter's data policy filter).
+                       "extra": {"provider": {"data_collection": "deny"}}},
+        "gemini": {"key": settings.gemini_api_key, "model": settings.gemini_model, "name": "Google Gemini", "short": "Gemini"},
+        "openai": {"key": settings.openai_api_key, "model": settings.openai_model, "url": settings.openai_base_url,
+                   "name": openai_compatible_name(), "short": openai_compatible_name(short=True)},
+    }[provider]
+
+
+def _personal(task: str, personal: bool | None) -> bool:
+    return task in PERSONAL_TASKS if personal is None else personal
+
+
+def cloud_providers(personal: bool = True, include_resting: bool = True) -> list[str]:
+    """Configured cloud providers in CLOUD_ORDER that may receive this request."""
+    now = time.monotonic()
+    return [p for p in settings.cloud_order_list
+            if _cloud(p)["key"]
+            and not (p == "gemini" and settings.gemini_free_tier and personal)
+            and (include_resting or _resting.get(p, 0) <= now)]
+
+
 def cloud_names() -> list[str]:
-    """The cloud AI providers this installation may send text to, for the Privacy Policy."""
-    return [name for name, key in (("Google Gemini", settings.gemini_api_key), (openai_compatible_name(), settings.openai_api_key)) if key]
+    """Cloud AI providers that may receive the candidate's own text, for the Privacy Policy."""
+    return list(dict.fromkeys(_cloud(p)["name"] for p in cloud_providers(personal=True)))
+
+
+def cloud_names_questions_only() -> list[str]:
+    """Providers that only write questions from role descriptions, research and news (a free Gemini key)."""
+    return [_cloud(p)["name"] for p in cloud_providers(personal=False) if p not in cloud_providers(personal=True)]
 
 
 def cloud_provider() -> str | None:
-    if settings.gemini_api_key:
-        return "gemini"
-    if settings.openai_api_key:
-        return "openai"
-    return None
+    """The first cloud provider for requests without personal text."""
+    providers = cloud_providers(personal=False)
+    return providers[0] if providers else None
 
 
 def cloud_label() -> str | None:
-    """'Groq · openai/gpt-oss-120b', for the settings page."""
-    provider = cloud_provider()
-    if provider == "gemini":
-        return f"Google Gemini · {settings.gemini_model}"
-    if provider == "openai":
-        return f"{openai_compatible_name(short=True)} · {settings.openai_model}"
-    return None
+    """'Groq · openai/gpt-oss-120b, then OpenRouter · openrouter/free', for the settings page."""
+    labels = []
+    for p in cloud_providers(personal=False):
+        only = "" if p in cloud_providers(personal=True) else " (question writing only)"
+        labels.append(f"{_cloud(p)['name']} · {_cloud(p)['model']}{only}")
+    return ", then ".join(labels) or None
 
 
 def _local_full() -> bool:
     return _local_running >= max(1, settings.ollama_parallel)
+
+
+def _rest(provider: str, status: int | None) -> None:
+    _resting[provider] = time.monotonic() + REST_SECONDS.get(status, DEFAULT_REST_SECONDS)
 
 
 def ollama_model(task: str) -> str:
@@ -127,8 +168,8 @@ def local_status() -> dict:
     return {"configured": bool(settings.ollama_url), "running": bool(_ollama_models), "models": models}
 
 
-def llm_available(task: str = "questions") -> bool:
-    return _ollama_ready(ollama_model(task)) or cloud_provider() is not None
+def llm_available(task: str = "questions", personal: bool | None = None) -> bool:
+    return _ollama_ready(ollama_model(task)) or bool(cloud_providers(_personal(task, personal)))
 
 
 def local_busy(task: str) -> bool:
@@ -139,13 +180,22 @@ def local_busy(task: str) -> bool:
     return bool(provider and provider.startswith("ollama:")) and _local_full()
 
 
-def provider_for(task: str) -> str | None:
-    """'ollama:<model>', 'gemini', 'openai' or None. The local model first; the cloud when it is down, or busy
-    and CLOUD_WHEN_LOCAL_BUSY is on."""
-    cloud = cloud_provider()
-    if _ollama_ready(ollama_model(task)) and not (cloud and settings.cloud_when_local_busy and _local_full()):
-        return f"ollama:{ollama_model(task)}"
-    return cloud
+def provider_for(task: str, personal: bool | None = None) -> str | None:
+    """The provider a request would go to first: 'ollama:<model>', 'groq', 'openrouter', 'gemini', 'openai' or None."""
+    chain = _chain(task, personal)
+    return chain[0] if chain else None
+
+
+def _chain(task: str, personal: bool | None = None) -> list[str]:
+    """Providers to try in turn. The local model first (no data leaves the server); the cloud before it only when
+    the local model is busy and CLOUD_WHEN_LOCAL_BUSY is on; cloud providers that are resting are skipped."""
+    clouds = cloud_providers(_personal(task, personal), include_resting=False)
+    if not _ollama_ready(ollama_model(task)):
+        return clouds
+    local = f"ollama:{ollama_model(task)}"
+    if clouds and settings.cloud_when_local_busy and _local_full():
+        return clouds + [local]
+    return [local] + clouds
 
 
 def last_model(task: str) -> str:
@@ -162,41 +212,60 @@ def model_label(provider: str | None) -> str:
             return "Qwen3-4B fine-tuned for InterviewAI (local)"
         known = {"qwen3:4b": "Qwen3-4B", "gemma3:4b": "Gemma 3 4B"}
         return f"{known.get(name, name)} (local)"
-    return {"gemini": "Gemini (cloud)", "openai": f"{openai_compatible_name(short=True)} (cloud)"}.get(provider, provider)
+    if provider in {"groq", "openrouter", "gemini", "openai"}:
+        return f"{_cloud(provider)['short']} (cloud)"
+    return provider
 
 
-def complete_json(system: str, user: str, task: str = "questions", schema: dict | None = None) -> dict | None:
-    """``schema`` (JSON Schema) constrains local models to exactly that structure."""
-    provider = provider_for(task)
-    if provider is None:
+def complete_json(system: str, user: str, task: str = "questions", schema: dict | None = None,
+                  personal: bool | None = None) -> dict | None:
+    """``schema`` (JSON Schema) constrains local models to exactly that structure. ``personal``: the prompt carries
+    the candidate's own text (CV, uploads, answers); by default decided by the task."""
+    chain = _chain(task, personal)
+    if not chain:
         return None
     from app.services import progress
 
-    progress.note_model(model_label(provider))
-    try:
-        if provider.startswith("ollama:"):
-            global _local_running
+    for provider in chain:
+        progress.note_model(model_label(provider))
+        try:
+            result = _call(provider, task, system, user, schema)
+        except httpx.HTTPStatusError as exc:
+            # Never log the request: it may contain CV text or answers.
+            logger.warning("LLM request to %s failed with HTTP %s", provider, exc.response.status_code)
+            if not provider.startswith("ollama:"):
+                _rest(provider, exc.response.status_code)
+            continue
+        except httpx.HTTPError as exc:
+            logger.warning("LLM request to %s failed: %s", provider, type(exc).__name__)
+            if not provider.startswith("ollama:"):
+                _rest(provider, None)
+            continue
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("LLM reply from %s was unusable: %s", provider, type(exc).__name__)
+            continue
+        if not isinstance(result, dict):
+            logger.warning("LLM response from %s was not a JSON object", provider)
+            continue
+        _used[task] = provider
+        return result
+    return None
+
+
+def _call(provider: str, task: str, system: str, user: str, schema: dict | None) -> dict:
+    if provider.startswith("ollama:"):
+        global _local_running
+        with _local_lock:
+            _local_running += 1
+        try:
+            return _ollama(provider.split(":", 1)[1], system, user, schema, TASK_TOKENS.get(task, 1200))
+        finally:
             with _local_lock:
-                _local_running += 1
-            try:
-                result = _ollama(provider.split(":", 1)[1], system, user, schema, TASK_TOKENS.get(task, 1200))
-            finally:
-                with _local_lock:
-                    _local_running -= 1
-        else:
-            result = _gemini(system, user) if provider == "gemini" else _openai(system, user)
-    except httpx.HTTPStatusError as exc:
-        # Never log the request: it may contain CV text or answers.
-        logger.warning("LLM request to %s failed with HTTP %s", provider, exc.response.status_code)
-        return None
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        logger.warning("LLM request to %s failed: %s", provider, type(exc).__name__)
-        return None
-    if not isinstance(result, dict):
-        logger.warning("LLM response from %s was not a JSON object", provider)
-        return None
-    _used[task] = provider
-    return result
+                _local_running -= 1
+    if provider == "gemini":
+        return _gemini(system, user)
+    cloud = _cloud(provider)
+    return _chat(cloud["url"], cloud["key"], cloud["model"], system, user, cloud.get("extra"))
 
 
 def _parse_json(text: str) -> dict:
@@ -254,18 +323,18 @@ def _ollama_call(model: str, system: str, user: str, constrained: bool, schema: 
     return _parse_json(body["message"]["content"])
 
 
-def _openai(system: str, user: str) -> dict:
-    """Any OpenAI-compatible chat completions API (OPENAI_BASE_URL)."""
-    url = settings.openai_base_url.rstrip("/") + "/chat/completions"
-    headers = {"Authorization": f"Bearer {settings.openai_api_key}"}
+def _chat(base_url: str, key: str, model: str, system: str, user: str, extra: dict | None = None) -> dict:
+    """An OpenAI-compatible chat completions API (Groq, OpenRouter, OpenAI, ...)."""
+    url = base_url.rstrip("/") + "/chat/completions"
+    headers = {"Authorization": f"Bearer {key}"}
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     response = httpx.post(url, headers=headers, timeout=settings.llm_timeout_seconds, json={
-        "model": settings.openai_model, "temperature": 0.3, "response_format": {"type": "json_object"}, "messages": messages})
+        "model": model, "temperature": 0.3, "response_format": {"type": "json_object"}, "messages": messages, **(extra or {})})
     if response.status_code in (400, 422):
         # Reasoning models refuse a temperature and some providers or models refuse JSON mode: ask plainly instead.
         messages[0] = {"role": "system", "content": system + " Reply with the JSON object only."}
         response = httpx.post(url, headers=headers, timeout=settings.llm_timeout_seconds,
-                              json={"model": settings.openai_model, "messages": messages})
+                              json={"model": model, "messages": messages, **(extra or {})})
     response.raise_for_status()
     return _parse_json(response.json()["choices"][0]["message"]["content"] or "")
 

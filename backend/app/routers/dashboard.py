@@ -177,7 +177,7 @@ def ai_status(user: User = Depends(get_current_user)):
     return {
         "language_models": llm.local_status(),
         "cloud_llm": llm.cloud_label(),
-        "cloud_when_local_busy": bool(llm.cloud_provider()) and settings.cloud_when_local_busy,
+        "cloud_when_local_busy": bool(llm.cloud_providers()) and settings.cloud_when_local_busy,
         "speech": transcription.status(),
         "trained_models": ml.status(),
         "answer_scorer": "llm" if settings.answer_scorer == "llm" and llm.llm_available("evaluation") else "model",

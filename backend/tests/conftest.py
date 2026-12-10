@@ -18,6 +18,8 @@ os.environ.update(
         "EXPOSE_DEV_TOKENS": "true",
         "OPENAI_API_KEY": "",
         "GEMINI_API_KEY": "",
+        "GROQ_API_KEY": "",
+        "OPENROUTER_API_KEY": "",
         # Trained models are exercised in test_ml.py; elsewhere tests cover the fallbacks deterministically.
         "ML_ENABLED": "false",
         "OLLAMA_URL": "",
@@ -42,6 +44,9 @@ def disable_external_research(monkeypatch):
     monkeypatch.setattr(research, "fetch_wikipedia", lambda _role_name: None)
     monkeypatch.setattr(news, "_fetch", lambda _feed: [])  # no news feeds are read during tests
     news._cache.update(at=0.0, items=[])
+    from app.services import llm
+
+    monkeypatch.setattr(llm, "_resting", {})  # cloud providers rested by one test are not skipped in the next
 
 
 @pytest.fixture(scope="session", autouse=True)

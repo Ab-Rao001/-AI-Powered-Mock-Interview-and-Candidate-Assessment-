@@ -160,7 +160,7 @@ def test_starter_questions_include_todays_news():
 def test_model_must_cite_and_discuss_the_report(monkeypatch):
     prompts = []
 
-    def model(system, user, task="questions", schema=None):
+    def model(system, user, task="questions", schema=None, personal=None):
         prompts.append(system)
         return {"questions": [
             {"question": "The federal cabinet approved a plan on 10 December to bring retailers into the tax net. Why has "
@@ -236,7 +236,7 @@ def test_government_interview_asks_about_todays_news(monkeypatch):
 
 
 def test_model_news_questions_beyond_the_quota_are_dropped(monkeypatch):
-    def model(system, user, task="questions", schema=None):
+    def model(system, user, task="questions", schema=None, personal=None):
         return {"questions": [
             {"question": f"The report on {r.source_title.split(': ')[1]} raises questions. {r.relevant_content[:60]} What follows?",
              "topic": "Current affairs", "difficulty": "Medium", "key_points": "a; b", "cites": [f"S{i + 1}"]}

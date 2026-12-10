@@ -89,7 +89,7 @@ class Recorder:
     def __init__(self, reply=None):
         self.calls, self.reply = [], reply
 
-    def __call__(self, system, user, task="questions", schema=None):
+    def __call__(self, system, user, task="questions", schema=None, personal=None):
         self.calls.append({"task": task, "system": system, "user": user, "schema": schema})
         return self.reply
 

@@ -26,10 +26,22 @@ class Settings(BaseSettings):
     smtp_from: str = "noreply@interviewai.local"
     public_app_url: str = "http://localhost:5173"
     expose_dev_tokens: bool = True
+    # Cloud language models, tried in CLOUD_ORDER when the local model is down, busy or fails; each needs its key.
+    # Groq: free tier, does not train on or keep the text (console.groq.com/docs/your-data).
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    # OpenRouter: openrouter/free picks one of its current free models; requests only go to providers that do not
+    # collect the text (data_collection: deny). Free use is limited to 50 requests a day ($10 credit: 1,000).
+    openrouter_api_key: str = ""
+    openrouter_model: str = "openrouter/free"
+    cloud_order: str = "groq,openrouter,gemini,openai"
+    # A free Gemini key: Google may use what it receives to improve its products, and its terms say not to send
+    # personal information, so it only writes questions from role descriptions, research and news; never CVs,
+    # uploads or answers. False once billing is enabled on the key's Google Cloud project.
+    gemini_free_tier: bool = True
     openai_api_key: str = ""
-    # Any OpenAI-compatible API, not only OpenAI: free tiers such as Groq (https://api.groq.com/openai/v1),
-    # OpenRouter (https://openrouter.ai/api/v1) or Mistral (https://api.mistral.ai/v1), with that provider's key
-    # and model name. HTTPS only; plain HTTP is accepted for a gateway on this machine.
+    # Any OpenAI-compatible API, not only OpenAI (e.g. Mistral: https://api.mistral.ai/v1), with that provider's
+    # key and model name. HTTPS only; plain HTTP is accepted for a gateway on this machine.
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-6-luna"        # OpenAI's replacement for gpt-4o-mini (shut down 2027-01-14)
     gemini_api_key: str = ""
@@ -76,8 +88,15 @@ class Settings(BaseSettings):
     turnstile_site_key: str = ""
     turnstile_secret_key: str = ""
 
+    @property
+    def cloud_order_list(self) -> list[str]:
+        return [p.strip().lower() for p in self.cloud_order.split(",") if p.strip()]
+
     @model_validator(mode="after")
     def check_ai_gateway(self):
+        unknown = set(self.cloud_order_list) - {"groq", "openrouter", "gemini", "openai"}
+        if unknown:
+            raise ValueError(f"CLOUD_ORDER may only list groq, openrouter, gemini and openai (not {', '.join(sorted(unknown))})")
         url = urlparse(self.openai_base_url)
         local = (url.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
         if url.scheme != "https" and not (url.scheme == "http" and local):

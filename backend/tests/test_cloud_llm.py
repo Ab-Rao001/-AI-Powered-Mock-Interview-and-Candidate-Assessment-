@@ -1,11 +1,22 @@
-"""Cloud language models: any OpenAI-compatible provider (OPENAI_BASE_URL), the plain retry for models that refuse
-JSON mode or a temperature, using the cloud while the local model is busy, and naming the provider to users."""
+"""Cloud language models: Groq and OpenRouter free tiers, Gemini, any OpenAI-compatible provider (OPENAI_BASE_URL),
+failing over between them, the plain retry for models that refuse JSON mode or a temperature, using the cloud while
+the local model is busy, keeping personal text away from a free Gemini key, and naming every provider to users."""
+from types import SimpleNamespace
+
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+import app.main as main
 from app.config import Settings, settings
-from app.legal import legal_facts
-from app.services import llm
+from app.database import Base, engine
+from app.legal import TERMS_VERSION, legal_facts, terms_version
+from app.services import llm, questions
+
+
+def setup_module():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
 
 
 class FakeCloud:
@@ -102,3 +113,117 @@ def test_retired_model_names_are_not_the_defaults():
     defaults = Settings.model_fields
     assert defaults["gemini_model"].default == "gemini-flash-latest"
     assert defaults["openai_model"].default not in {"gpt-4o-mini", "gpt-4o-mini-2024-07-18"}
+
+
+@pytest.fixture
+def clouds(monkeypatch):
+    """Groq, OpenRouter and Gemini keys set; replies chosen per provider."""
+    monkeypatch.setattr(settings, "ollama_url", "")
+    monkeypatch.setattr(settings, "groq_api_key", "groq-test")
+    monkeypatch.setattr(settings, "openrouter_api_key", "openrouter-test")
+    monkeypatch.setattr(settings, "gemini_api_key", "gemini-test")
+    monkeypatch.setattr(settings, "openai_api_key", "")
+    calls = []
+
+    def install(groq=(200, '{"ok": "groq"}'), openrouter=(200, '{"ok": "openrouter"}'), gemini=None):
+        replies = {"api.groq.com": groq, "openrouter.ai": openrouter}
+
+        def post(url, headers=None, json=None, **_):
+            host = httpx.URL(url).host
+            calls.append({"host": host, "json": json, "headers": headers})
+            status, content = replies[host]
+            body = {"choices": [{"message": {"content": content}}]} if status == 200 else {"error": {}}
+            return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+        monkeypatch.setattr(llm.httpx, "post", post)
+        monkeypatch.setattr(llm, "_gemini", lambda system, user: calls.append({"host": "gemini", "user": user}) or (gemini or {"ok": "gemini"}))
+        return calls
+    return install
+
+
+def test_groq_first_then_openrouter_when_its_limit_is_reached(clouds):
+    calls = clouds(groq=(429, ""))
+    assert llm.complete_json("s", "answer text", task="evaluation") == {"ok": "openrouter"}
+    assert [c["host"] for c in calls] == ["api.groq.com", "openrouter.ai"]
+    groq, openrouter = calls[0]["json"], calls[1]["json"]
+    assert groq["model"] == "openai/gpt-oss-120b" and calls[0]["headers"] == {"Authorization": "Bearer groq-test"}
+    assert openrouter["model"] == "openrouter/free"
+    assert openrouter["provider"] == {"data_collection": "deny"}  # only providers that do not keep or train on the text
+    assert llm.last_model("evaluation") == "openrouter"
+    calls.clear()
+    assert llm.complete_json("s", "next answer", task="evaluation") == {"ok": "openrouter"}
+    assert [c["host"] for c in calls] == ["openrouter.ai"]  # Groq rests after its limit instead of failing every request
+
+
+def test_free_gemini_never_receives_personal_text(clouds, monkeypatch):
+    calls = clouds(groq=(500, ""), openrouter=(429, ""))
+    assert llm.complete_json("s", "my answer", task="evaluation") is None  # answers: not to Gemini
+    assert "gemini" not in [c["host"] for c in calls]
+    monkeypatch.setattr(llm, "_resting", {})
+    calls.clear()
+    assert llm.complete_json("s", "Role: Civil Services", task="government_questions") == {"ok": "gemini"}
+    assert [c["host"] for c in calls] == ["api.groq.com", "openrouter.ai", "gemini"]
+    monkeypatch.setattr(llm, "_resting", {})
+    calls.clear()
+    assert llm.complete_json("s", "CV: ...", task="questions", personal=True) is None
+    assert "gemini" not in [c["host"] for c in calls]
+    monkeypatch.setattr(settings, "groq_api_key", "")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    assert not llm.llm_available("evaluation") and llm.llm_available("government_questions")
+    monkeypatch.setattr(settings, "gemini_free_tier", False)  # billing enabled: Google's paid terms apply
+    assert llm.llm_available("evaluation")
+
+
+def test_question_writing_with_a_cv_or_uploads_counts_as_personal(monkeypatch):
+    seen = []
+    monkeypatch.setattr(questions, "complete_json", lambda *a, **k: seen.append(k.get("personal")) or None)
+    role = SimpleNamespace(id="r", role_name="Backend Developer", category="technical", requirements="Python, SQL")
+    interview = SimpleNamespace(id="i", interview_type="Technical", difficulty="Intermediate", duration_minutes=15,
+                                question_source="mixed", selected_topics="[]", coding_language="Python")
+    resume = SimpleNamespace(extracted_text="Built payment APIs in Python and PostgreSQL at a fintech in Lahore.")
+    questions._from_llm(role, interview, None, None, [], [], 3)
+    questions._from_llm(role, interview, resume, None, [], [], 3)
+    questions._from_llm(role, interview, None, None, [], [{"topic": "SQL", "text": "My notes on joins."}], 3)
+    assert seen == [False, True, True]
+
+
+def test_local_failure_falls_back_to_the_cloud(clouds, monkeypatch):
+    calls = clouds()
+    monkeypatch.setattr(settings, "ollama_url", "http://ollama.test")
+    monkeypatch.setattr(llm, "_ollama_ready", lambda model: True)
+
+    def broken(*_a, **_k):
+        raise ValueError("reply cut off")
+    monkeypatch.setattr(llm, "_ollama", broken)
+    assert llm.provider_for("evaluation") == "ollama:qwen3:4b"  # local first
+    assert llm.complete_json("s", "u", task="evaluation") == {"ok": "groq"}
+    assert [c["host"] for c in calls] == ["api.groq.com"]
+
+
+def test_cloud_order_is_configurable_and_checked(clouds, monkeypatch):
+    calls = clouds()
+    monkeypatch.setattr(settings, "cloud_order", "openrouter,groq")
+    assert llm.complete_json("s", "u", task="evaluation") == {"ok": "openrouter"}
+    with pytest.raises(ValueError, match="CLOUD_ORDER"):
+        Settings(cloud_order="groq,claude")
+    assert "Groq · openai/gpt-oss-120b" in llm.cloud_label() and calls
+
+
+def test_new_ai_providers_are_named_and_accounts_asked_to_accept_again(clouds, monkeypatch):
+    client = TestClient(main.app)
+    monkeypatch.setattr(settings, "groq_api_key", "")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    assert terms_version() == TERMS_VERSION
+    reg = client.post("/api/auth/register", json={"full_name": "Policy Reader", "email": "policy-reader@example.com",
+                                                   "password": "password123", "accept_terms": True})
+    token = client.post("/api/auth/verify-email", json={"token": reg.json()["verification_token"]}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/auth/me", headers=headers).json()["terms_accepted"] is True
+
+    monkeypatch.setattr(settings, "groq_api_key", "groq-test")
+    monkeypatch.setattr(settings, "gemini_api_key", "gemini-test")
+    facts = client.get("/api/auth/legal").json()
+    assert facts["cloud_ai"] == ["Groq"] and facts["cloud_ai_questions"] == ["Google Gemini"]
+    assert facts["terms_version"].startswith(TERMS_VERSION + ".") and facts["terms_date"] == TERMS_VERSION
+    assert client.get("/api/auth/me", headers=headers).json()["terms_accepted"] is False  # a new recipient of CVs
+    assert client.post("/api/auth/accept-terms", headers=headers).json()["terms_accepted"] is True

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user
-from app.legal import TERMS_VERSION, legal_facts
+from app.legal import legal_facts, terms_version
 from app.models import EmailToken, User
 from app.security import create_access_token, hash_password, new_email_token, verify_password_or_dummy
 from app.services.mail import send_email
@@ -74,7 +74,7 @@ def _public_user(user: User) -> dict:
         "email": user.email,
         "email_verified": user.email_verified,
         "is_admin": user.is_admin,
-        "terms_accepted": user.terms_version == TERMS_VERSION,
+        "terms_accepted": user.terms_version == terms_version(),
         "education": user.education,
         "field_of_study": user.field_of_study,
         "experience_level": user.experience_level,
@@ -101,7 +101,7 @@ def legal():
 @router.post("/accept-terms")
 def accept_terms(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Record that the signed-in account accepted the current Terms and Privacy Policy."""
-    user.terms_version = TERMS_VERSION
+    user.terms_version = terms_version()
     user.terms_accepted_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(user)
@@ -135,7 +135,7 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
             generic["email_sent"] = False
         return generic
     user = User(full_name=body.full_name.strip(), email=email, password_hash=hash_password(body.password),
-                terms_version=TERMS_VERSION, terms_accepted_at=datetime.now(timezone.utc))
+                terms_version=terms_version(), terms_accepted_at=datetime.now(timezone.utc))
     db.add(user)
     db.commit()
     db.refresh(user)

@@ -140,12 +140,12 @@ def test_follow_up_does_not_wait_for_a_busy_local_model(monkeypatch):
 def test_local_model_counts_running_requests(monkeypatch):
     from app.services import llm
 
-    monkeypatch.setattr(llm, "provider_for", lambda task: "ollama:qwen3:4b")
+    monkeypatch.setattr(llm, "_chain", lambda task, personal=None: ["ollama:qwen3:4b"])
     seen = []
     monkeypatch.setattr(llm, "_ollama", lambda *args: seen.append(llm.local_busy("follow_up")) or {"ok": True})
     assert not llm.local_busy("follow_up")
     assert llm.complete_json("s", "u", task="evaluation") == {"ok": True}
     assert seen == [True]  # busy while a request runs
     assert not llm.local_busy("follow_up")  # and free again afterwards
-    monkeypatch.setattr(llm, "provider_for", lambda task: "gemini")
+    monkeypatch.setattr(llm, "_chain", lambda task, personal=None: ["groq", "ollama:qwen3:4b"])
     assert not llm.local_busy("follow_up")  # cloud providers do not queue

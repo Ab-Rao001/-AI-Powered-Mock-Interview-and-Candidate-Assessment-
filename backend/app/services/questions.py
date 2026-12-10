@@ -236,6 +236,7 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         f"Number of questions: {count}\n\nResearch sources:\n{research}\n\nStudy material excerpts:\n{material}\n\n"
         f"Relevant CV sections (ask about the candidate's real experience only):\n{cv or '(none)'}", task="government_questions" if interview.interview_type in GOVERNMENT_CATEGORIES else "questions",
         schema=QUESTION_SCHEMA,
+        personal=bool(cv) or bool(excerpts),  # the candidate's CV or uploaded study material is in the prompt
     )
     if not payload or not isinstance(payload.get("questions"), list):
         return None

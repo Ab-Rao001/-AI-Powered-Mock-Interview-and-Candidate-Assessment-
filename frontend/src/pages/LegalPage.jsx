@@ -5,6 +5,8 @@ import { request } from '../lib/api'
 // data depends on the server's configuration, so those parts come from GET /auth/legal (backend/app/legal.py).
 // Change TERMS_VERSION there whenever these texts change in substance: every account is asked to accept again.
 
+const NAMES = list => list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list.join('')
+
 const VERSION_DATE = version => {
   const d = new Date(`${version}T00:00:00`)
   return Number.isNaN(d.getTime()) ? version : d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })
@@ -48,8 +50,9 @@ function Privacy({ facts }) {
 
     <h2>4. Artificial intelligence</h2>
     {facts.cloud_ai.length
-      ? <p>Questions, scores and feedback are produced by AI. This installation uses AI models on our own servers and also {facts.cloud_ai.join(' and ')}: the text of your CV, study material and answers may be sent to {facts.cloud_ai.length > 1 ? 'these providers' : 'this provider'} to produce them, under {facts.cloud_ai.length > 1 ? 'their' : 'its'} API terms.</p>
+      ? <p>Questions, scores and feedback are produced by AI. This installation uses AI models on our own servers and also {NAMES(facts.cloud_ai)}, when our own models are unavailable or busy: the text of your CV, study material and answers may be sent to {facts.cloud_ai.length > 1 ? 'these providers' : 'this provider'} to produce them, under {facts.cloud_ai.length > 1 ? 'their' : 'its'} API terms.</p>
       : <p>Questions, scores and feedback are produced by AI models that run on our own servers. Your CV, documents and answers are not sent to outside AI companies.</p>}
+    {facts.cloud_ai_questions?.length > 0 && <p>{NAMES(facts.cloud_ai_questions)} may also write interview questions from a role’s description, research sources and the news. It never receives your CV, documents or answers, because it may use what it receives to improve its products.</p>}
     <p>Automated scores are practice guidance. They can be wrong, they are not a hiring decision, and they are not a measure of your personality, intelligence or employability. Every report says how each score was produced.</p>
 
     <h2>5. Who else receives data</h2>
@@ -57,7 +60,7 @@ function Privacy({ facts }) {
       <li>The company that hosts our servers, which stores the data for us.</li>
       {facts.email && <li>Our email delivery provider, which receives your email address and the message we send you.</li>}
       {facts.captcha && <li>Cloudflare Turnstile, which receives your IP address and browser signals when you sign up, sign in or reset a password, to tell people from automated bots.</li>}
-      {facts.cloud_ai.map(name => <li key={name}>{name}, as described in section 4.</li>)}
+      {[...facts.cloud_ai, ...(facts.cloud_ai_questions || [])].map(name => <li key={name}>{name}, as described in section 4.</li>)}
       <li>Administrators of {app} can see account details (name, email, sign-up date, status), messages you send to support, and platform totals. They cannot open your CVs, documents or answers in the app.</li>
       <li>Authorities, only where the law requires it.</li>
     </ul>
@@ -144,7 +147,7 @@ export default function LegalPage({ kind }) {
       {failed && <div className="alert">This page could not be loaded. Check your connection and try again.</div>}
       {!facts && !failed && <p className="muted">Loading…</p>}
       {facts && <>
-        <p className="legal-version">Version of {VERSION_DATE(facts.terms_version)}</p>
+        <p className="legal-version">Version of {VERSION_DATE(facts.terms_date || facts.terms_version)}</p>
         {!facts.operator_name && <div className="alert">This installation has not set its operator’s name and contact address (OPERATOR_NAME and CONTACT_EMAIL). They are required before it is offered to the public.</div>}
         {kind === 'terms' ? <Terms facts={facts}/> : <Privacy facts={facts}/>}
       </>}

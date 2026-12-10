@@ -84,6 +84,61 @@ def test_ai_scores_stand_when_the_trained_model_finds_the_answer_on_topic(monkey
     assert score.accuracy == 95 and score.comments == GENEROUS["comments"]
 
 
+LOAD_BALANCER = ("I would put a load balancer in front of stateless app servers, cache hot reads in Redis, move slow work "
+                 "to a queue and add read replicas, then compare p95 latency before and after.")
+
+
+def off_topic_by_meaning(monkeypatch, seen=None):
+    def check(question, answer, category="", pool=None):
+        if seen is not None:
+            seen.append(category)
+        return True
+    monkeypatch.setattr(assessment.ml, "answer_off_topic", check)
+
+
+def test_an_answer_to_another_question_is_capped_even_when_the_ai_and_model_rate_it_relevant(monkeypatch):
+    use_llm_scorer(monkeypatch)
+    monkeypatch.setattr(assessment.ml, "answer_label_probabilities", lambda *_: {  # the trained model is fooled too
+        "correct": 0.3, "partially_correct_incomplete": 0.4, "contradictory": 0.02, "irrelevant": 0.2, "non_domain": 0.08})
+    off_topic_by_meaning(monkeypatch)
+    score = assessment.score_answer(q("How do you ensure code quality?", "unit tests; code review; CI"), r(LOAD_BALANCER), "Technical")
+    ceiling = assessment.model_scores({"irrelevant": 1.0}, assessment._rule_scores(q(), LOAD_BALANCER))
+    assert score.method == "ai"
+    assert score.relevance <= 40 and score.accuracy <= 20 and score.completeness <= 45
+    assert score.accuracy == ceiling["accuracy"]
+    assert (score.clarity, score.communication) == (95, 95)  # writing is judged as written
+    assert score.comments == assessment.OFF_TOPIC_COMMENT
+
+
+def test_the_trained_model_path_is_capped_too(monkeypatch):
+    monkeypatch.setattr(assessment.ml, "answer_label_probabilities", lambda *_: {
+        "correct": 0.5, "partially_correct_incomplete": 0.3, "contradictory": 0.05, "irrelevant": 0.1, "non_domain": 0.05})
+    monkeypatch.setattr(assessment, "complete_json", lambda *_, **__: {"comments": "Great coverage of quality.", "rewrite": "x"})
+    off_topic_by_meaning(monkeypatch)
+    score = assessment.score_answer(q("How do you ensure code quality?", "unit tests; code review; CI"), r(LOAD_BALANCER), "Technical")
+    assert score.method == "model" and score.accuracy <= 20
+    assert score.comments == assessment.OFF_TOPIC_COMMENT  # the feedback writer cannot soften the verdict
+
+
+def test_the_check_uses_the_question_category_and_skips_short_answers(monkeypatch):
+    use_llm_scorer(monkeypatch)
+    seen = []
+    off_topic_by_meaning(monkeypatch, seen)
+    story = SimpleNamespace(question_text="Describe a disagreement with a teammate.", reference_points="", category="Behavioral")
+    assessment.score_answer(story, r(LOAD_BALANCER), "Technical")
+    assert seen == ["Behavioral"]  # the question's own category, not the interview type
+    assessment.score_answer(q(), r("Indexes use B-trees."), "Technical")
+    assert seen == ["Behavioral"]  # a short answer is handled by the short-answer cap instead
+
+
+def test_ai_scores_stand_when_the_answer_is_on_topic_by_meaning(monkeypatch):
+    use_llm_scorer(monkeypatch)
+    monkeypatch.setattr(assessment.ml, "answer_off_topic", lambda *_, **__: False)
+    monkeypatch.setattr(assessment.ml, "answer_label_probabilities", lambda *_: None)
+    score = assessment.score_answer(q(), r("Indexes speed up lookups using a B-tree, at some cost to writes and storage."), "Technical")
+    assert score.accuracy == 95 and score.comments == GENEROUS["comments"]
+
+
 @pytest.mark.parametrize("payload", [
     {**AI_SCORES, "clarity": 140},
     {k: v for k, v in AI_SCORES.items() if k != "subject_knowledge"},  # incomplete rubric

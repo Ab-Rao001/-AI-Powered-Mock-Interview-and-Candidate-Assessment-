@@ -142,6 +142,17 @@ SHORT_ANSWER_WORDS = 8   # fewer words cannot cover a key point and explain it
 OFF_TOPIC = 0.5          # trained model's probability that the answer is irrelevant or outside the subject
 
 
+OFF_TOPIC_COMMENT = ("The answer does not address what the question asks. Reread the question, answer it directly in "
+                     "the first sentence, then support it with one example.")
+
+
+def _cap_off_topic(scores: dict, rules: dict) -> dict:
+    """Content scores no higher than for an answer the trained model is certain is irrelevant (the mapping its
+    labels use everywhere else), whatever the scorer gave it. Writing criteria stay as scored."""
+    ceiling = model_scores({"irrelevant": 1.0}, rules)
+    return {**scores, **{field: min(scores[field], ceiling[field]) for field in CONTENT_FIELDS}}
+
+
 def _guard_llm(question, answer: str, reference: str, rules: dict, scores: dict) -> tuple[dict, str | None]:
     """Cap an LLM's content scores for answers that do not engage with the question. Returns the scores and, when the
     cap applied, a comment from the trained model or rules to use instead of the LLM's (which may describe content
@@ -167,12 +178,21 @@ def score_answer(question, response, category: str) -> AnswerScore:
     comment = _rule_comment(scores, bool(reference))
     rewrite = "Open with a one-sentence answer, then one example, then the result."
     method = "rules"
+    # Checked once for every scorer: an LLM and the trained model can both rate a fluent answer to another question
+    # as relevant (seen: a load-balancer answer to a code-quality question scored 68 for relevance).
+    drifted = len(answer.split()) >= SHORT_ANSWER_WORDS and ml.answer_off_topic(
+        question.question_text, answer, getattr(question, "category", "") or category)
+    if drifted:
+        scores = _cap_off_topic(scores, rules)
+        comment = OFF_TOPIC_COMMENT
     use_model = settings.answer_scorer != "llm" or not llm_available("evaluation")
     probs = ml.answer_label_probabilities(question.question_text, reference, answer) if reference and use_model else None
     if probs:
         scores = model_scores(probs, rules)
         comment = _model_comment(probs, ml.missing_points(reference, answer))
         method = "model"
+        if drifted:
+            scores, comment = _cap_off_topic(scores, rules), OFF_TOPIC_COMMENT
     low_conf = response.transcript_confidence < 0.6
     if low_conf:
         scores["relevance"] = max(scores["relevance"] - 5, 5)
@@ -185,7 +205,8 @@ def score_answer(question, response, category: str) -> AnswerScore:
             f"Model assessment: {comment}", task="feedback", schema=FEEDBACK_SCHEMA,
         )
         if isinstance(llm, dict):
-            comment = str(llm.get("comments") or comment)[:800]
+            if not drifted:  # the off-topic verdict is not the feedback writer's to soften
+                comment = str(llm.get("comments") or comment)[:800]
             rewrite = str(llm.get("rewrite") or rewrite)[:800]
         return _score_row(response, scores, method, comment, rewrite, low_conf)
     llm = complete_json(
@@ -203,6 +224,8 @@ def score_answer(question, response, category: str) -> AnswerScore:
             llm_scores = {field: float(llm[field]) for field, _ in RUBRIC.values()}
             if all(math.isfinite(v) and 0 <= v <= 100 for v in llm_scores.values()):
                 scores, guarded = _guard_llm(question, answer, reference, rules, llm_scores)
+                if drifted:
+                    scores, guarded = _cap_off_topic(scores, rules), OFF_TOPIC_COMMENT
                 comment = guarded or str(llm.get("comments") or comment)[:800]
                 rewrite = str(llm.get("rewrite") or rewrite)[:800]
                 method = "ai"

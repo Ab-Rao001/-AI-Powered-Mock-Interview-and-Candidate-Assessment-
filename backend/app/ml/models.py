@@ -198,3 +198,39 @@ def similarity(queries: list[str], documents: list[str]) -> np.ndarray | None:
     if vectors is None:
         return None
     return vectors[: len(queries)] @ vectors[len(queries):].T
+
+
+# Off-topic check by meaning. The answer is compared with the asked question and with the local question bank: an
+# answer that sits no closer to the asked question than to the typical bank question does not address it, however
+# fluent it is (a scalability answer given to a code-quality question, a generic "I am hardworking" reply).
+# Thresholds were set on 37 bank questions with answers written by a local model (strong, vague and mistaken answers
+# to each question, against answers written for other questions and generic replies), with a gap below the lowest
+# genuine answer: none of 111 genuine answers was flagged; about 70% of answers to another question of the same
+# role, about 93% of answers from other roles and all generic replies were. Story questions (HR, behavioural,
+# situational) get a lower line, because a genuine story sits further from the wording of its question.
+STORY_CATEGORIES = {"HR / General", "Behavioral", "Situational judgment"}
+OFF_TOPIC_MAX_SIMILARITY = 0.30           # at or above this, an answer is never called off-topic
+OFF_TOPIC_MAX_Z = {"story": 1.0, "other": 1.3}
+NEAR_DUPLICATE = 0.7                      # bank questions this close to the asked one are left out of the pool
+
+
+def answer_off_topic(question: str, answer: str, category: str = "", pool: list[str] | None = None) -> bool:
+    """True when the answer clearly does not address the question. False when unsure or the model is unavailable."""
+    if not question.strip() or not answer.strip():
+        return False
+    if pool is None:
+        from app.data.question_bank import BANK
+
+        pool = [item["question"] for item in BANK]
+    vectors = embedder.embed([question, answer] + pool)
+    if vectors is None or len(pool) < 10:
+        return False
+    asked, given, bank = vectors[0], vectors[1], vectors[2:]
+    similarity_asked = float(given @ asked)
+    if similarity_asked >= OFF_TOPIC_MAX_SIMILARITY:
+        return False
+    others = (bank @ given)[(bank @ asked) < NEAR_DUPLICATE]
+    if len(others) < 10:
+        return False
+    z = (similarity_asked - float(others.mean())) / (float(others.std()) + 1e-6)
+    return z < OFF_TOPIC_MAX_Z["story" if category in STORY_CATEGORIES else "other"]

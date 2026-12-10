@@ -158,3 +158,34 @@ def test_key_points_reads_prose_and_lists():
     assert ml.key_points("missing data (e.g., random, systematic), outliers") == ["missing data (e.g., random, systematic)", "outliers"]
     assert ml.key_points("logs; timing; database queries") == ["logs", "timing", "database queries"]
     assert ml.split_points("logs; timing; database queries") == ["database queries"]
+
+
+CODE_QUALITY = "How do you ensure code quality during the development process?"
+
+
+@pytest.mark.parametrize("question, answer, category", [
+    (CODE_QUALITY, "I write unit tests for each change, run them in CI on every pull request, and ask a teammate to review "
+                   "the code before merging. Linters catch style issues early.", "Technical"),
+    (CODE_QUALITY, "Mostly I test things manually and fix bugs when users report them, though I know reviews would help.", "Technical"),
+    ("Describe a disagreement with a teammate and how you resolved it.",
+     "In my final-year project my partner wanted to rewrite the backend two weeks before the deadline. I listened to his "
+     "reasons, we listed the risks together and agreed to fix only the two slowest endpoints. We submitted on time.", "Behavioral"),
+])
+def test_genuine_answers_are_not_called_off_topic(question, answer, category):
+    assert ml.answer_off_topic(question, answer, category) is False
+
+
+@pytest.mark.parametrize("answer", [
+    "I would use a load balancer in front of stateless app servers, cache hot reads in Redis, put slow work on a queue, "
+    "and scale the database with read replicas. I would measure p95 latency before and after each change.",
+    "I am a hardworking and dedicated person. I always give my hundred percent and I believe in teamwork, honesty and "
+    "continuous learning. I am confident that I can handle any challenge that comes my way in this role.",
+])
+def test_answers_to_something_else_are_called_off_topic(answer):
+    assert ml.answer_off_topic(CODE_QUALITY, answer, "Technical") is True
+
+
+def test_off_topic_check_stays_silent_without_the_model(monkeypatch):
+    monkeypatch.setattr(settings, "ml_enabled", False)
+    monkeypatch.setattr(embedder, "_model", None)
+    assert ml.answer_off_topic(CODE_QUALITY, "Anything at all about load balancers and caches.", "Technical") is False

@@ -176,7 +176,8 @@ def ai_status(user: User = Depends(get_current_user)):
     """Which AI components are active, so the UI can say what produced its results."""
     return {
         "language_models": llm.local_status(),
-        "cloud_llm": "gemini" if settings.gemini_api_key else "openai" if settings.openai_api_key else None,
+        "cloud_llm": llm.cloud_label(),
+        "cloud_when_local_busy": bool(llm.cloud_provider()) and settings.cloud_when_local_busy,
         "speech": transcription.status(),
         "trained_models": ml.status(),
         "answer_scorer": "llm" if settings.answer_scorer == "llm" and llm.llm_available("evaluation") else "model",

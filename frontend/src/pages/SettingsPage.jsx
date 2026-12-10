@@ -32,7 +32,7 @@ function AiStatusPanel() {
       {row(status.speech.model, status.speech.enabled && status.speech.downloaded, !status.speech.enabled ? 'Off: your browser’s speech recognition is used instead.' : status.speech.downloaded ? 'Transcribes voice answers on this server; recordings are not stored.' : 'Downloads on first use (about 480 MB).')}
       {row('Trained scoring models', trained.answer_scorer && trained.follow_up && trained.cv_classifier, `Answer scoring, follow-up decisions and CV categories${trained.embedding_model ? ', with semantic matching' : ''}. Answers are scored by the ${status.answer_scorer === 'llm' ? 'language model' : 'trained answer model'}.`)}
       {row('Live role research', status.live_research.wikipedia || status.live_research.web_search, [status.live_research.wikipedia && 'Wikipedia', status.live_research.web_search && 'official-site web search'].filter(Boolean).join(' and ') || 'Curated background sources only.')}
-      {status.cloud_llm && row(`Cloud model: ${status.cloud_llm}`, true, 'Used only when a local model is unavailable.')}
+      {status.cloud_llm && row(`Cloud model: ${status.cloud_llm}`, true, status.cloud_when_local_busy ? 'Used when a local model is unavailable or already busy, so you do not wait in line.' : 'Used only when a local model is unavailable.')}
     </div>}
   </section>
 }

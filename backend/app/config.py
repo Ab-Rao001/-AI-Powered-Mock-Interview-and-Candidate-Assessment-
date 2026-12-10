@@ -27,10 +27,17 @@ class Settings(BaseSettings):
     public_app_url: str = "http://localhost:5173"
     expose_dev_tokens: bool = True
     openai_api_key: str = ""
-    openai_model: str = "gpt-4o-mini"
+    # Any OpenAI-compatible API, not only OpenAI: free tiers such as Groq (https://api.groq.com/openai/v1),
+    # OpenRouter (https://openrouter.ai/api/v1) or Mistral (https://api.mistral.ai/v1), with that provider's key
+    # and model name. HTTPS only; plain HTTP is accepted for a gateway on this machine.
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-6-luna"        # OpenAI's replacement for gpt-4o-mini (shut down 2027-01-14)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-flash-latest"  # Google's alias for its current Flash model (2.0 Flash shut down 2026-06-01)
     llm_timeout_seconds: float = 30
+    # With a cloud key set, a request goes to the cloud when the local model is already busy, instead of waiting
+    # in line (up to minutes on a CPU) or falling back to non-AI wording. False: the cloud only when Ollama is down.
+    cloud_when_local_busy: bool = True
     # Local LLMs through Ollama (http://127.0.0.1:11434). Empty disables them.
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_main_model: str = "qwen3:4b"     # CV analysis, questions, follow-ups, evaluation
@@ -68,6 +75,14 @@ class Settings(BaseSettings):
     captcha_required: bool = False
     turnstile_site_key: str = ""
     turnstile_secret_key: str = ""
+
+    @model_validator(mode="after")
+    def check_ai_gateway(self):
+        url = urlparse(self.openai_base_url)
+        local = (url.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}
+        if url.scheme != "https" and not (url.scheme == "http" and local):
+            raise ValueError("OPENAI_BASE_URL must use HTTPS (plain HTTP only for a gateway on this machine)")
+        return self
 
     @model_validator(mode="after")
     def require_production_configuration(self):

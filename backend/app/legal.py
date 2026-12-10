@@ -5,13 +5,13 @@ services receive data depends on the configuration, so those parts come from her
 Bump TERMS_VERSION when either document changes in substance; every account is then asked to accept again.
 """
 from app.config import settings
-from app.services import mail
+from app.services import llm, mail
 
 TERMS_VERSION = "2026-12-10"
 
 
 def legal_facts() -> dict:
-    cloud_ai = [name for name, key in (("Google Gemini", settings.gemini_api_key), ("OpenAI", settings.openai_api_key)) if key]
+    cloud_ai = llm.cloud_names()
     return {
         "app_name": settings.app_name,
         "terms_version": TERMS_VERSION,

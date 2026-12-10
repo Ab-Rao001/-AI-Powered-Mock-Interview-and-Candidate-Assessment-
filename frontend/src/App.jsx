@@ -31,7 +31,12 @@ const crumbFor = pathname => pathname === '/admin' ? 'Platform admin' : pathname
 function App() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [token, setToken] = useState(readToken)
+  // A password-reset link opens signed out: the reset form is on the sign-in screen, which a signed-in browser never
+  // shows (the link would land on the dashboard), and a reset ends every session anyway.
+  const [token, setToken] = useState(() => {
+    if (window.location.pathname === '/reset' && new URLSearchParams(window.location.search).has('token')) { clearToken(); return '' }
+    return readToken()
+  })
   const [user, setUser] = useState(null)
   const [toast, setToast] = useState('')
   const [busy, setBusy] = useState(false)

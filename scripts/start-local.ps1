@@ -77,6 +77,14 @@ function Get-PortOwners($port) {
     netstat -ano | Select-String "^\s*TCP\s+\S+:$port\s+\S+\s+LISTENING\s+(\d+)" | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Sort-Object -Unique
 }
 
+# Links in verification and reset emails start with PUBLIC_APP_URL; warn when it is not this web app.
+$envFile = Join-Path $root '.env'
+$publicUrl = if (Test-Path $envFile) { (Select-String -Path $envFile -Pattern '^\s*PUBLIC_APP_URL\s*=\s*"?([^"#\s]+)' | Select-Object -Last 1).Matches.Groups[1].Value }
+if ($publicUrl -and $publicUrl -notmatch '^https?://(localhost|127\.0\.0\.1):5173/?$') {
+    Write-Host "    Note: PUBLIC_APP_URL is $publicUrl, so links in emails open that address, not this web app" -ForegroundColor Yellow
+    Write-Host '    (http://localhost:5173). Change it in .env if emails should work with this local start.' -ForegroundColor Yellow
+}
+
 # 2. API
 Step 'API (http://127.0.0.1:8000)'
 # An API left running would keep serving the old .env settings: Windows lets a second server listen on the same

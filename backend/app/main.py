@@ -6,7 +6,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
 from app.routers import admin, auth, dashboard, interviews, profile, resumes, roles, syllabi
-from app.services import question_bank
+from app.services import question_bank, questions
 from app.services.seed import seed_roles
 from app.database import SessionLocal
 
@@ -18,6 +18,7 @@ async def lifespan(_: FastAPI):
         question_bank.seed(db)
     finally:
         db.close()
+    questions.resume_unfinished()
     yield
 
 

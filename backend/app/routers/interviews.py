@@ -24,7 +24,8 @@ from app.models import (
 )
 from app.services import progress, reports, transcription
 from app.services.documents import dumps, loads
-from app.services.questions import build_questions, follow_up
+from app.services.llm import llm_available
+from app.services.questions import GOVERNMENT_CATEGORIES, build_questions, follow_up, starter_questions, write_rest_later
 from app.services.reports_pdf import write_report_pdf
 from app.services.speech import analyze_speech
 
@@ -139,6 +140,7 @@ def _interview_out(row: Interview, include_questions: bool = False) -> dict:
         "answered_count": answered,
         "syllabus_id": row.syllabus_id,
         "resume_id": row.resume_id,
+        "questions_status": row.questions_status,
     }
     if include_questions:
         data["questions"] = [_question_out(q) for q in sorted(row.questions, key=lambda q: (q.order_index, q.is_followup))]
@@ -292,7 +294,16 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
     )
     db.add(interview)
     db.flush()
-    questions = build_questions(interview, role, resume, syllabus, sources)
+    task = "government_questions" if interview.interview_type in GOVERNMENT_CATEGORIES else "questions"
+    questions = []
+    if body.question_source != "bank" and llm_available(task):
+        # Start at once with questions that need no model call; the model writes the rest in the background.
+        progress.step("Choosing your first questions")
+        questions = starter_questions(interview, role, syllabus)
+        if questions:
+            interview.questions_status = "writing"
+    if not questions:
+        questions = build_questions(interview, role, resume, syllabus, sources)
     if not questions:
         raise HTTPException(503, "Questions could not be generated. Try again.")
     progress.step("Saving your interview")
@@ -307,6 +318,8 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
             )
         )
     db.commit()
+    if interview.questions_status == "writing":
+        write_rest_later(interview.id)
     db.refresh(interview)
     return _interview_out(_owned(db, interview.id, user), include_questions=True)
 
@@ -501,6 +514,7 @@ def _complete_interview(interview_id: str, user: User, db: Session):
     if row.assessment:
         return {"report_id": row.assessment.report.id if row.assessment.report else None, "interview_id": row.id,
                 "overall_score": row.assessment.overall_score}
+    row.questions_status = "ready"  # the background writer must not add questions to a finished interview
     if not any(q.response and q.response.answer_text.strip() for q in row.questions):
         row.status = "cancelled"
         row.completed_at = datetime.now(timezone.utc)
@@ -528,6 +542,7 @@ def _cancel_interview(interview_id: str, user: User, db: Session):
     if answered:
         return _complete_interview(interview_id, user, db)
     row.status = "cancelled"
+    row.questions_status = "ready"
     row.completed_at = datetime.now(timezone.utc)
     db.commit()
     return {"message": "Interview ended without an assessment", "interview_id": row.id}

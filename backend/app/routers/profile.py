@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -76,17 +77,58 @@ def change_password(body: PasswordIn, user: User = Depends(get_current_user), db
 
 @router.get("/export")
 def export_data(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    from app.models import Interview, Resume, Syllabus
+    """Everything stored about the signed-in account, in one JSON document (uploaded files are listed, not embedded)."""
+    from app.models import Interview, Notification, Resume, SupportMessage, Syllabus
     from app.routers.auth import _public_user
+    from app.services.documents import loads
+
+    def when(value):
+        return value.isoformat() if value else None
+
+    def answer(q):
+        r = q.response
+        out = {"question": q.question_text, "category": q.category, "topic": q.topic, "difficulty": q.difficulty,
+               "follow_up": q.is_followup, "source": q.source_title, "answer": None}
+        if r:
+            out["answer"] = {
+                "text": r.answer_text, "mode": r.answer_mode, "duration_seconds": r.duration_seconds, "submitted_at": when(r.submitted_at),
+                "scores": [{"relevance": s.relevance, "accuracy": s.accuracy, "completeness": s.completeness,
+                            "communication": s.communication, "subject_knowledge": s.subject_knowledge, "clarity": s.clarity,
+                            "method": s.method, "feedback": s.comments, "suggested_rewrite": s.rewrite} for s in r.scores],
+                "speech": {"words_per_minute": r.speech.words_per_minute, "filler_count": r.speech.filler_count,
+                           "pace": r.speech.pace_feedback, "clarity": r.speech.clarity_feedback} if r.speech else None,
+            }
+        return out
 
     resumes = db.query(Resume).filter(Resume.user_id == user.id).all()
     syllabi = db.query(Syllabus).filter(Syllabus.user_id == user.id).all()
     interviews = db.query(Interview).filter(Interview.user_id == user.id).all()
     return {
-        "profile": _public_user(user),
-        "resumes": [{"id": r.id, "file_name": r.file_name, "uploaded_at": r.uploaded_at.isoformat()} for r in resumes],
-        "syllabi": [{"id": s.id, "title": s.title, "uploaded_at": s.uploaded_at.isoformat()} for s in syllabi],
-        "interviews": [{"id": i.id, "status": i.status, "type": i.interview_type} for i in interviews],
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "profile": {**_public_user(user), "terms_version": user.terms_version, "terms_accepted_at": when(user.terms_accepted_at)},
+        "resumes": [{
+            "file_name": r.file_name, "uploaded_at": when(r.uploaded_at), "extracted_text": r.extracted_text,
+            "analyses": [{"role": a.role.role_name if a.role else "", "match_score": a.match_score, "method": a.method,
+                          "strengths": loads(a.strengths, []), "improvement_areas": loads(a.improvement_areas, []),
+                          "missing_skills": loads(a.missing_skills, []), "suggestions": loads(a.suggestions, []),
+                          "created_at": when(a.created_at)} for a in r.analyses],
+        } for r in resumes],
+        "study_material": [{"title": s.title, "file_name": s.file_name, "uploaded_at": when(s.uploaded_at),
+                            "subjects": loads(s.subjects_json, []), "topics": loads(s.topics_json, [])} for s in syllabi],
+        "interviews": [{
+            "role": i.role.role_name if i.role else "", "type": i.interview_type, "difficulty": i.difficulty,
+            "status": i.status, "answer_mode": i.answer_mode, "scheduled_at": when(i.scheduled_at),
+            "started_at": when(i.started_at), "completed_at": when(i.completed_at),
+            "questions": [answer(q) for q in sorted(i.questions, key=lambda q: (q.order_index, q.is_followup))],
+            "assessment": {"overall_score": i.assessment.overall_score, "feedback": i.assessment.feedback,
+                           "criteria": {d.criterion: d.score for d in i.assessment.details},
+                           "report": loads(i.assessment.report.report_content, {}) if i.assessment.report else None}
+            if i.assessment else None,
+        } for i in interviews],
+        "notifications": [{"message": n.message, "created_at": when(n.created_at)}
+                          for n in db.query(Notification).filter(Notification.user_id == user.id).all()],
+        "support_messages": [{"subject": m.subject, "message": m.body, "created_at": when(m.created_at)}
+                             for m in db.query(SupportMessage).filter(SupportMessage.user_id == user.id).all()],
     }
 
 

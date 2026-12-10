@@ -7,14 +7,21 @@ the model never supplies a URL or title itself, so sources cannot be fabricated.
 
 Without an LLM (or if its output fails validation): study-material questions are built
 from the retrieved excerpt for each topic, and the rest come from the local question bank.
-"""
-import re
 
+With a local LLM the interview starts at once: the first questions come from the study material or the
+question bank (no model call), and the model writes the rest in the background while the candidate
+answers them (Interview.questions_status is "writing" until it finishes).
+"""
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
+
+from app.database import SessionLocal
 from app.models import Interview, JobRole, Question, ResearchSource, Resume, Syllabus
 from app.services import progress, question_bank
 from app.services.documents import loads
 from app.ml import models as ml
-from app.services.llm import complete_json
+from app.services.llm import complete_json, local_busy
 from app.services.retrieval import chunk_text, hybrid_rank, select_context, tokens
 
 GOVERNMENT_CATEGORIES = {"Government", "Pakistan Affairs", "General Knowledge", "Current Affairs", "Situational judgment", "Role knowledge"}
@@ -147,7 +154,8 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         "Curated background is not current news. Questions must be distinct, relevant to the role, and one question each (no multi-part lists). "
         f"{rules} "
         "Return JSON {\"questions\": [{\"question\": string, \"topic\": string, \"difficulty\": \"Easy\"|\"Medium\"|\"Hard\", "
-        "\"key_points\": string (what a strong answer covers), \"cites\": [labels such as \"S1\" or \"M2\"]}]}.",
+        "\"key_points\": string (3-6 short points a strong answer covers, separated by semicolons, e.g. \"indexes; query plan; caching\"), "
+        "\"cites\": [labels such as \"S1\" or \"M2\"]}]}.",
         f"Role: {role.role_name} ({role.category})\nRole requirements: {role.requirements}\n"
         f"Interview category: {interview.interview_type}\nTarget difficulty: {interview.difficulty} (mostly at this level)\n"
         f"Number of questions: {count}\n\nResearch sources:\n{research}\n\nStudy material excerpts:\n{material}\n\n"
@@ -179,7 +187,7 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
             "topic": str(item.get("topic") or (cited_excerpts[0]["topic"] if cited_excerpts else interview.interview_type))[:150],
             "category": "Syllabus" if cited_excerpts and not cited_sources else interview.interview_type,
             "difficulty": DIFFICULTY_FROM_LABEL.get(str(item.get("difficulty") or "").lower(), interview.difficulty),
-            "points": str(item.get("key_points") or "")[:1000],
+            "points": "; ".join(ml.key_points(str(item.get("key_points") or "")))[:1000],  # one stored format: "a; b; c"
             "source_title": source_title[:255],
             "source_url": source_url,
             "method": "ai",
@@ -189,8 +197,58 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
     return cleaned or None
 
 
-def build_questions(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None, sources: list[ResearchSource]) -> list[Question]:
-    count = question_count(interview.duration_minutes)
+def _distinct(items: list[dict], count: int, exclude: list[str]) -> list[dict]:
+    """Up to ``count`` items that repeat neither each other nor any text in ``exclude`` (wording or meaning)."""
+    texts = [i["question"] for i in items]
+    sims = ml.similarity(texts, texts + exclude) if items else None
+    taken = [t.strip().lower() for t in exclude]
+    kept_index: list[int] = []
+    unique: list[dict] = []
+    for index, item in enumerate(items):
+        text = item["question"].strip().lower()
+        if text in taken or any(_jaccard(item["question"], e) > 0.7 for e in exclude):
+            continue
+        if sims is not None and any(sims[index][len(texts) + j] > SEMANTIC_DUPLICATE for j in range(len(exclude))):
+            continue
+        if any(
+            _jaccard(item["question"], items[k]["question"]) > 0.7
+            or text == items[k]["question"].strip().lower()
+            or (sims is not None and sims[index][k] > SEMANTIC_DUPLICATE)
+            for k in kept_index
+        ):
+            continue
+        kept_index.append(index)
+        unique.append(item)
+        if len(unique) >= count:
+            break
+    return unique
+
+
+def _rows(interview: Interview, items: list[dict], start_index: int) -> list[Question]:
+    return [
+        Question(
+            interview_id=interview.id,
+            question_text=item["question"],
+            category=item.get("category") or interview.interview_type,
+            difficulty=item.get("difficulty") or interview.difficulty,
+            topic=item.get("topic") or "",
+            reference_points=item.get("points") or "",
+            source_title=item.get("source_title") or "",
+            source_url=item.get("source_url") or "",
+            is_coding=bool(item.get("coding")),
+            code_example=item.get("example") or "",
+            order_index=start_index + offset,
+        )
+        for offset, item in enumerate(items)
+    ]
+
+
+def build_questions(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None,
+                    sources: list[ResearchSource], *, count: int | None = None, exclude: list[str] | None = None,
+                    start_index: int = 0) -> list[Question]:
+    """All of an interview's questions, or (``count``/``exclude``/``start_index``) the rest of them."""
+    count = count or question_count(interview.duration_minutes)
+    exclude = exclude or []
     source = interview.question_source
     use_material = source in {"syllabus", "mixed"}
     if use_material and syllabus:
@@ -206,47 +264,88 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
         items += _from_syllabus(syllabus, uncovered, interview.difficulty, count if source == "syllabus" else 3)
     if len(items) < count and source != "syllabus":
         progress.step("Adding questions from the curated bank")
-        items += _from_bank(role, interview, count)
+        items += _from_bank(role, interview, count + len(exclude))
     progress.step("Removing near-duplicate questions")
     progress.note_model("sentence embeddings" if ml.status().get("embedding_model") else "")
-
-    unique: list[dict] = []
-    sims = ml.similarity([i["question"] for i in items], [i["question"] for i in items]) if items else None
-    kept_index: list[int] = []
-    for index, item in enumerate(items):
-        if any(
-            _jaccard(item["question"], items[k]["question"]) > 0.7
-            or item["question"].strip().lower() == items[k]["question"].strip().lower()
-            or (sims is not None and sims[index][k] > SEMANTIC_DUPLICATE)
-            for k in kept_index
-        ):
-            continue
-        kept_index.append(index)
-        unique.append(item)
-        if len(unique) >= count:
-            break
-    if len(unique) < 3:  # never start an interview with fewer than three questions
+    unique = _distinct(items, count, exclude)
+    if not exclude and len(unique) < 3:  # never start an interview with fewer than three questions
         for item in _from_bank(role, interview, count + 3):
             if all(item["question"] != kept["question"] for kept in unique):
                 unique.append(item)
             if len(unique) >= 3:
                 break
-    return [
-        Question(
-            interview_id=interview.id,
-            question_text=item["question"],
-            category=item.get("category") or interview.interview_type,
-            difficulty=item.get("difficulty") or interview.difficulty,
-            topic=item.get("topic") or "",
-            reference_points=item.get("points") or "",
-            source_title=item.get("source_title") or "",
-            source_url=item.get("source_url") or "",
-            is_coding=bool(item.get("coding")),
-            code_example=item.get("example") or "",
-            order_index=index,
-        )
-        for index, item in enumerate(unique)
-    ]
+    return _rows(interview, unique, start_index)
+
+
+STARTER_QUESTIONS = 2  # ready at once; the candidate answers them while the model writes the rest
+
+
+def starter_questions(interview: Interview, role: JobRole, syllabus: Syllabus | None) -> list[Question]:
+    """The first questions, without a model call: from the study material for syllabus interviews, else the bank."""
+    if interview.question_source == "syllabus":
+        excerpts = _syllabus_excerpts(syllabus, loads(interview.selected_topics, []), STARTER_QUESTIONS)
+        items = _from_syllabus(syllabus, excerpts, interview.difficulty, STARTER_QUESTIONS)
+    else:
+        items = _from_bank(role, interview, STARTER_QUESTIONS)
+    return _rows(interview, _distinct(items, STARTER_QUESTIONS, []), 0)
+
+
+_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="questions")
+log = logging.getLogger(__name__)
+
+
+def write_rest_later(interview_id: str) -> None:
+    """Queue the model's questions for an interview saved with questions_status "writing" (after commit)."""
+    _writer.submit(write_rest, interview_id)
+
+
+def write_rest(interview_id: str) -> None:
+    """Write the rest of an interview's questions and mark it ready. Runs in the background with its own session."""
+    db = SessionLocal()
+    try:
+        interview = db.get(Interview, interview_id)
+        if not interview or interview.questions_status != "writing":
+            return
+        try:
+            existing = [q for q in interview.questions if not q.is_followup]
+            wanted = question_count(interview.duration_minutes) - len(existing)
+            rows: list[Question] = []
+            if wanted > 0:
+                syllabus = db.get(Syllabus, interview.syllabus_id) if interview.syllabus_id else None
+                resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
+                sources = [] if interview.question_source == "syllabus" else (
+                    db.query(ResearchSource)
+                    .filter(ResearchSource.job_role_id == interview.job_role_id, ResearchSource.user_id == interview.user_id)
+                    .all()
+                )
+                rows = build_questions(interview, interview.role, resume, syllabus, sources, count=wanted,
+                                       exclude=[q.question_text for q in existing],
+                                       start_index=max((q.order_index for q in interview.questions), default=-1) + 1)
+        except Exception:
+            log.exception("Writing the remaining questions failed for interview %s", interview_id)
+            rows = []
+        db.refresh(interview)  # the candidate may have finished or cancelled while the model was writing
+        if interview.questions_status == "writing" and interview.status not in {"completed", "cancelled"}:
+            for row in rows:
+                db.add(row)
+        interview.questions_status = "ready"
+        db.commit()
+    except Exception:
+        log.exception("Could not save the remaining questions for interview %s", interview_id)
+        db.rollback()
+    finally:
+        db.close()
+
+
+def resume_unfinished() -> None:
+    """At startup: finish interviews whose questions were still being written when the server stopped."""
+    db = SessionLocal()
+    try:
+        ids = [row.id for row in db.query(Interview.id).filter(Interview.questions_status == "writing").all()]
+    finally:
+        db.close()
+    for interview_id in ids:
+        write_rest_later(interview_id)
 
 
 MAX_FOLLOW_UPS_PER_QUESTION = 1
@@ -274,6 +373,8 @@ def follow_up(question: Question, answer: str, category: str) -> str | None:
         if decision is not None:
             if not decision:
                 return None
+            if local_busy("follow_up"):  # the candidate is waiting: do not queue behind background work
+                return _model_follow_up(question, answer, category)
             wording = complete_json(
                 "You are a mock interviewer. The candidate's answer was judged incomplete. Write ONE short follow-up question "
                 "that refers to something the candidate said and asks about a key point they did not cover. "
@@ -284,6 +385,8 @@ def follow_up(question: Question, answer: str, category: str) -> str | None:
             return text[:400] if len(text) > 8 else _model_follow_up(question, answer, category)
     if len(words) >= 90 and any(ch.isdigit() for ch in answer):
         return None
+    if local_busy("follow_up"):
+        return _template_follow_up(words, category, answer)
     payload = complete_json(
         "You are a mock interviewer deciding whether one short follow-up question is useful. "
         "Ask only if the answer is thin, vague, misses a key point, or lacks an example, and make the follow-up refer to "

@@ -7,7 +7,10 @@ Scoring order, recorded per answer in ``AnswerScore.method``:
    completeness and subject knowledge; clarity and communication are measured from the
    writing itself (sentence length, structure, filler words). If an LLM is configured it
    only writes the feedback text, the scores stay the model's.
-2. ``ai``: no trained model available, an LLM scores all six criteria (validated).
+2. ``ai``: an LLM scores all six criteria (validated): when ANSWER_SCORER=llm (the fine-tuned model), or when no
+   trained model is available. A language model can be generous with an answer that says nothing, even crediting
+   points it never made, so when the answer is very short or the trained model judges it off-topic, the content
+   criteria may not exceed the trained model's (or the rules') scores and its feedback text is used instead.
 3. ``rules``: neither is available, a transparent rule-based estimate.
 
 The report states which method was used, so estimates are never presented as AI judgements.
@@ -134,6 +137,27 @@ def _model_comment(probs: dict[str, float], missing: list[str]) -> str:
     return comment.strip()
 
 
+CONTENT_FIELDS = ("relevance", "accuracy", "completeness", "subject_knowledge")
+SHORT_ANSWER_WORDS = 8   # fewer words cannot cover a key point and explain it
+OFF_TOPIC = 0.5          # trained model's probability that the answer is irrelevant or outside the subject
+
+
+def _guard_llm(question, answer: str, reference: str, rules: dict, scores: dict) -> tuple[dict, str | None]:
+    """Cap an LLM's content scores for answers that do not engage with the question. Returns the scores and, when the
+    cap applied, a comment from the trained model or rules to use instead of the LLM's (which may describe content
+    the answer does not contain)."""
+    probs = ml.answer_label_probabilities(question.question_text, reference, answer) if reference else None
+    off_topic = bool(probs) and probs.get("irrelevant", 0) + probs.get("non_domain", 0) >= OFF_TOPIC
+    short = len(answer.split()) < SHORT_ANSWER_WORDS
+    if not off_topic and not short:
+        return scores, None
+    ceiling = model_scores(probs, rules) if probs else rules
+    fields = [field for field, _ in RUBRIC.values()] if short else CONTENT_FIELDS  # a few words: writing too
+    capped = {**scores, **{field: min(scores[field], ceiling[field]) for field in fields}}
+    comment = _model_comment(probs, ml.missing_points(reference, answer)) if probs else _rule_comment(capped, bool(reference))
+    return capped, comment
+
+
 def score_answer(question, response, category: str) -> AnswerScore:
     """Score one answer. ``question``/``response`` only need plain attributes, so this is thread-safe."""
     answer = response.answer_text.strip()
@@ -178,8 +202,8 @@ def score_answer(question, response, category: str) -> AnswerScore:
         try:
             llm_scores = {field: float(llm[field]) for field, _ in RUBRIC.values()}
             if all(math.isfinite(v) and 0 <= v <= 100 for v in llm_scores.values()):
-                scores = llm_scores
-                comment = str(llm.get("comments") or comment)[:800]
+                scores, guarded = _guard_llm(question, answer, reference, rules, llm_scores)
+                comment = guarded or str(llm.get("comments") or comment)[:800]
                 rewrite = str(llm.get("rewrite") or rewrite)[:800]
                 method = "ai"
         except (KeyError, OverflowError, TypeError, ValueError):

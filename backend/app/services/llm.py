@@ -45,6 +45,8 @@ _status_lock = threading.Lock()
 _ollama_checked_at = 0.0
 _ollama_models: set[str] = set()
 _used: dict[str, str] = {}  # task -> model that answered last (for method labels)
+_local_running = 0  # requests the local model is working on now (background scoring, question writing, ...)
+_local_lock = threading.Lock()
 
 
 def ollama_model(task: str) -> str:
@@ -80,6 +82,14 @@ def local_status() -> dict:
 
 def llm_available(task: str = "questions") -> bool:
     return _ollama_ready(ollama_model(task)) or bool(settings.gemini_api_key or settings.openai_api_key)
+
+
+def local_busy(task: str) -> bool:
+    """True when ``task`` would go to the local model and it is already running as many requests as it serves at
+    once: a new request would wait in line, up to a minute on a CPU. Calls the candidate is waiting for check this
+    and use their non-AI wording instead of waiting."""
+    provider = provider_for(task)
+    return bool(provider and provider.startswith("ollama:")) and _local_running >= max(1, settings.ollama_parallel)
 
 
 def provider_for(task: str) -> str | None:
@@ -120,7 +130,14 @@ def complete_json(system: str, user: str, task: str = "questions", schema: dict 
     progress.note_model(model_label(provider))
     try:
         if provider.startswith("ollama:"):
-            result = _ollama(provider.split(":", 1)[1], system, user, schema, TASK_TOKENS.get(task, 1200))
+            global _local_running
+            with _local_lock:
+                _local_running += 1
+            try:
+                result = _ollama(provider.split(":", 1)[1], system, user, schema, TASK_TOKENS.get(task, 1200))
+            finally:
+                with _local_lock:
+                    _local_running -= 1
         else:
             result = _gemini(system, user) if provider == "gemini" else _openai(system, user)
     except httpx.HTTPStatusError as exc:

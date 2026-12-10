@@ -7,6 +7,7 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
   const [notice, setNotice] = useState('')
   const [form, setForm] = useState({ full_name: '', email: '', password: '' })
   const [busy, setBusy] = useState(false)
+  const [accepted, setAccepted] = useState(false)
   const [localError, setLocalError] = useState('')
   const [security, setSecurity] = useState({ captcha_required: false, site_key: '' })
   const [captchaToken, setCaptchaToken] = useState('')
@@ -47,7 +48,7 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
     setBusy(true)
     try {
       if (mode === 'register') {
-        const result = await request('/auth/register', { method: 'POST', body: JSON.stringify({ ...form, captcha_token: captchaToken }) })
+        const result = await request('/auth/register', { method: 'POST', body: JSON.stringify({ ...form, accept_terms: accepted, captcha_token: captchaToken }) })
         if (result.verification_token) {
           const verified = await request('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token: result.verification_token }) })
           onAuthenticated(verified); return
@@ -78,8 +79,10 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
     {mode === 'register' && <Field label="Full name"><input name="full_name" required minLength="2" autoComplete="name" value={form.full_name} onChange={set} placeholder="Your name" /></Field>}
     <Field label="Email address"><input type="email" name="email" required autoComplete="email" value={form.email} onChange={set} placeholder="you@example.com" /></Field>
     {mode !== 'forgot' && <Field label="Password"><input type="password" name="password" required minLength="8" autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'} value={form.password} onChange={set} placeholder="At least 8 characters" /></Field>}
+    {mode === 'register' && <label className="terms-check"><input type="checkbox" required checked={accepted} onChange={e => setAccepted(e.target.checked)} /><span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and the <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span></label>}
     {security.captcha_required && <div className="captcha-wrap"><div ref={captchaElement}/><small>Protected by Cloudflare Turnstile.</small></div>}
     <button className="button primary full" disabled={busy || (mode === 'reset' && !new URLSearchParams(window.location.search).get('token'))}>{busy ? 'Please wait…' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'reset' ? 'Update password' : 'Sign in'} <span>→</span></button></form>
     <div className="auth-switch">{mode === 'login' ? <><button onClick={() => { setMode('forgot'); setLocalError('') }}>Forgot password?</button><span>New here? <button onClick={() => { setMode('register'); setLocalError('') }}>Create account</button></span></> : <button onClick={() => { setMode('login'); setLocalError('') }}>← Back to sign in</button>}</div>
+    <div className="auth-legal"><a href="/privacy">Privacy Policy</a><span>·</span><a href="/terms">Terms of Service</a></div>
   </div></section></div>
 }

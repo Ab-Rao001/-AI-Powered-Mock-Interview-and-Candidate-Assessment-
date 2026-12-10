@@ -70,8 +70,10 @@ Open the Vite URL (normally [http://localhost:5173](http://localhost:5173)). Its
 | `EXPOSE_DEV_TOKENS` | Returns verification/reset links only for local development; must be `false` in production. |
 | `PUBLIC_APP_URL`, `CORS_ORIGINS` | Deployed web origin and allowed browser origins. |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LLM_TIMEOUT_SECONDS` | Optional LLM integrations (Gemini is used first if both are set). Without a key the app uses its question bank and rule-based scoring, and reports say so. |
-| `OLLAMA_URL`, `OLLAMA_MAIN_MODEL`, `OLLAMA_LIGHT_MODEL`, `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_THREADS` | Local language models via Ollama (default Qwen3-4B and Gemma 3 4B), tried before Gemini/OpenAI. Empty `OLLAMA_URL` disables them. |
-| `ANSWER_SCORER` | `model` (default: trained classifier scores, LLM writes feedback) or `llm` (Qwen scores all criteria; use after a fine-tune that beats the classifier). |
+| `OLLAMA_URL`, `OLLAMA_MAIN_MODEL`, `OLLAMA_LIGHT_MODEL`, `OLLAMA_TIMEOUT_SECONDS`, `OLLAMA_THREADS`, `OLLAMA_PARALLEL` | Local language models via Ollama (default Qwen3-4B and Gemma 3 4B), tried before Gemini/OpenAI. Empty `OLLAMA_URL` disables them. `OLLAMA_PARALLEL` is how many requests Ollama runs at once (1 on a CPU); while it is busy, follow-ups use template wording instead of waiting. |
+| `ANSWER_SCORER` | `model` (default: trained classifier scores, LLM writes feedback) or `llm` (Qwen scores all criteria; use after a fine-tune that beats the classifier). With `llm`, answers under 8 words or judged off-topic by the classifier are capped at the classifier's scores. |
+| `OPERATOR_NAME`, `OPERATOR_ADDRESS`, `CONTACT_EMAIL` | Who runs the installation and how to reach them, shown in the Privacy Policy and Terms. Name and email are required in production. |
+| `BACKUP_RETENTION_DAYS` | Days `scripts/backup.py` keeps backups (default 14); the Privacy Policy states this period. |
 | `WHISPER_ENABLED`, `WHISPER_MODEL` | Server-side speech recognition for voice answers (faster-whisper `small`, ~480 MB, downloaded on first use). Audio is never stored. |
 | `ML_ENABLED`, `ML_CACHE_DIR` | Local trained models (default on). The embedding model (~90 MB) is downloaded into `backend/ml/cache` on first use; the Docker image includes it. |
 | `HTTP_CONTACT` | Your project URL or an email, sent in the User-Agent of outgoing requests. Wikipedia rejects automated requests without a contact, so live Wikipedia research needs it. |
@@ -118,6 +120,8 @@ Gemini/OpenAI remain optional: with a key they write feedback wording, and they 
 - Study-material topics proposed by the LLM are kept only if they occur in the document.
 - Generated questions cite labelled context (`[S1]` research, `[M1]` study material); titles and URLs are filled in by the server from those labels, never by the model.
 - Answers are scored on a six-criterion rubric. Every score records whether the AI model or the rule-based fallback produced it, and reports state this.
+- A language model can be generous with an answer that says nothing (in testing, the fine-tuned model gave "I would keep it simple." 95% accuracy and praised points it never made). With `ANSWER_SCORER=llm`, answers under 8 words, or judged off-topic by the trained classifier, cannot score above the classifier, and its feedback replaces the LLM's.
+- An interview opens with two questions at once (from the question bank, or excerpts of the candidate's material) while the LLM writes the rest in the background; the session adds them as they arrive and shows "Writing your next question" if the candidate gets there first. Finishing or ending the interview discards questions that arrive later.
 - Research sources are labelled **live** (retrieved now) or **curated** (static background). When no live source is available the UI says so.
 
 ## Administration
@@ -129,6 +133,21 @@ Grant administrator access to a verified account from the command line (there is
 ```
 
 The account then sees **Admin** in the navigation: platform statistics, accounts (disable/enable, admin rights), job roles (add, edit, retire), the question bank, support messages and the audit log. Every change is recorded with the admin who made it. Use `--revoke` to remove access.
+
+## Privacy Policy, Terms and data export
+
+`/privacy` and `/terms` are public pages built from the installation's real configuration (operator, contact, which AI and email services are on, upload limit, backup period), so they never describe a service that is not running. Sign-up requires accepting both; the accepted version is stored per account (`TERMS_VERSION` in `backend/app/legal.py`). Changing that version asks every existing account to accept again before continuing. Settings > Export my data downloads everything the app holds about the account as JSON: profile, CVs and their analyses, study material, interviews with every question, answer, score and report, notifications and support messages. Have the text reviewed by a lawyer before a public launch.
+
+## Backups and monitoring
+
+```powershell
+.\.venv\Scripts\python.exe scripts\backup.py                 # writes backups\<UTC time>\
+.\.venv\Scripts\python.exe scripts\backup.py --list
+```
+
+Each backup holds the database (SQLite copied with the online backup API and integrity-checked, or PostgreSQL via `pg_dump --format=custom`), a tested zip of the uploaded files, and a manifest with SHA-256 checksums. Backups older than `BACKUP_RETENTION_DAYS` are deleted, so run it daily (Task Scheduler or cron) and copy the folder off the server; it holds personal data and is ignored by Git. Restore steps are in the script's header.
+
+`GET /api/health` returns 200 only when the database answers (503 otherwise) and is what the Compose health check and an uptime monitor should poll.
 
 ## Install as an app
 
@@ -161,7 +180,7 @@ GitHub Actions runs the backend suite plus frontend lint and build on pushes and
 
 ## Deployment notes
 
-Production mode requires a strong secret, PostgreSQL, SMTP credentials, a public HTTPS app URL, and non-local CORS origins. Configure TLS and backups at the deployment platform. The Compose stack is a reproducible local stack, not a hardened public deployment. Camera/facial analysis and a separate native mobile app are not implemented; see `IMPLEMENTATION_STATUS.md`.
+Production mode requires a strong secret, PostgreSQL, SMTP credentials, a public HTTPS app URL, and non-local CORS origins. Configure TLS at the deployment platform and schedule `scripts/backup.py`. The Compose stack is a reproducible local stack, not a hardened public deployment. Camera/facial analysis and a separate native mobile app are not implemented; see `IMPLEMENTATION_STATUS.md`.
 
 ## Security configuration
 

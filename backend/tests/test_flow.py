@@ -23,7 +23,7 @@ client = TestClient(main.app)
 def auth_headers(email="areeba@example.com", name="Areeba Khan"):
     reg = client.post(
         "/api/auth/register",
-        json={"full_name": name, "email": email, "password": "password123"},
+        json={"full_name": name, "email": email, "password": "password123", "accept_terms": True},
     )
     assert reg.status_code == 200, reg.text
     token = reg.json()["verification_token"]
@@ -48,7 +48,7 @@ def test_register_duplicate_and_login_lock_path():
     assert locked.status_code == 429
     dup = client.post(
         "/api/auth/register",
-        json={"full_name": "Areeba Khan", "email": "areeba@example.com", "password": "password123"},
+        json={"full_name": "Areeba Khan", "email": "areeba@example.com", "password": "password123", "accept_terms": True},
     )
     # Duplicate sign-up looks identical to a new one (no account enumeration) but issues no token.
     assert dup.status_code == 200

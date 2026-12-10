@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session, joinedload
 
@@ -185,6 +186,16 @@ def ai_status(user: User = Depends(get_current_user)):
 
 @router.get("/health")
 def health():
+    """For uptime monitors and the container health check: 200 only when the database answers. No details leak."""
+    from sqlalchemy import text
+
+    from app.database import engine
+
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse({"status": "unavailable"}, status_code=503)
     return {"status": "ok"}
 
 

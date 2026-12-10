@@ -22,7 +22,7 @@ def setup_module():
 
 
 def register(email):
-    reg = client.post("/api/auth/register", json={"full_name": "Plan Tester", "email": email, "password": "password123"})
+    reg = client.post("/api/auth/register", json={"full_name": "Plan Tester", "email": email, "password": "password123", "accept_terms": True})
     token = client.post("/api/auth/verify-email", json={"token": reg.json()["verification_token"]}).json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
 

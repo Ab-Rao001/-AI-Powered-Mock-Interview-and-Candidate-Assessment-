@@ -148,3 +148,13 @@ def test_llm_cv_claims_need_supporting_evidence():
     assert not cv_analysis.supports("Has caching experience", docker_line)
     assert cv_analysis.supports("Has testing experience", "Wrote unit and integration tests with pytest in GitHub Actions.")
     assert cv_analysis.supports("experience with Python", api_line, "Python")
+
+
+def test_key_points_reads_prose_and_lists():
+    prose = ("A strong answer would cover practices such as writing unit tests, using version control with Git, "
+             "and conducting code reviews to maintain high standards.")
+    assert ml.key_points(prose) == ["writing unit tests", "using version control with Git",
+                                    "conducting code reviews to maintain high standards"]
+    assert ml.key_points("missing data (e.g., random, systematic), outliers") == ["missing data (e.g., random, systematic)", "outliers"]
+    assert ml.key_points("logs; timing; database queries") == ["logs", "timing", "database queries"]
+    assert ml.split_points("logs; timing; database queries") == ["database queries"]

@@ -70,6 +70,8 @@ class User(Base):
     # Administration: admins manage roles, the question bank and accounts; disabled accounts cannot sign in.
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    terms_version: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     resumes: Mapped[list["Resume"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     syllabi: Mapped[list["Syllabus"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -200,6 +202,8 @@ class Interview(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reminder_sent: Mapped[bool] = mapped_column(Boolean, default=False)
     selected_topics: Mapped[str] = mapped_column(Text, default="[]")
+    # "writing" while the AI writes the remaining questions in the background (the first ones are ready at once).
+    questions_status: Mapped[str] = mapped_column(String(20), default="ready", server_default="ready")
 
     user: Mapped["User"] = relationship(back_populates="interviews")
     role: Mapped["JobRole"] = relationship()

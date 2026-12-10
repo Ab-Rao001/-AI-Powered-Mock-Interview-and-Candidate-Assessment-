@@ -102,9 +102,43 @@ def needs_follow_up(question: str, reference: str, answer: str) -> bool | None:
     return p_incomplete >= bundle["threshold"]
 
 
+# "A strong answer would cover practices such as ...": the lead-in models often put before their key points.
+_POINTS_LEAD = re.compile(
+    r"^\s*(?:an?|the)\s+(?:strong|good|complete|ideal|excellent)\s+(?:answer|response)\s+(?:should|would|will|must|could)\s+"
+    r"(?:\w+\s+)?(?:(?:practices|techniques|steps|points|topics|ideas|methods|concepts)\s+)?(?:(?:such\s+as|like|including)\s+)?",
+    re.I,
+)
+
+
+def _top_level_commas(text: str) -> list[str]:
+    """Split on commas outside brackets, so "(e.g., random, systematic)" stays in one piece."""
+    parts, current, depth = [], [], 0
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    return parts
+
+
+def key_points(reference: str) -> list[str]:
+    """Key points as a list. The question bank stores "a; b; c"; model-written points are often one sentence
+    ("A strong answer would cover a, b, and c"), so that lead-in is dropped and the sentence split at its commas."""
+    text = (reference or "").strip()
+    if not re.search(r"[;\n]", text):
+        text = ";".join(";".join(_top_level_commas(_POINTS_LEAD.sub("", s))) for s in re.split(r"(?<=\.)\s+", text))
+    parts = [re.sub(r"^(?:and|or)\s+", "", p.strip(" .-•\t"), flags=re.I) for p in re.split(r"[;\n]|\.\s|,\s(?=[A-Z])", text)]
+    return [p for p in parts if p]
+
+
 def split_points(reference: str) -> list[str]:
-    parts = [p.strip(" .-•\t") for p in re.split(r"[;\n]|\.\s|,\s(?=[A-Z])", reference or "")]
-    return [p for p in parts if len(p.split()) >= 2][:12]
+    return [p for p in key_points(reference) if len(p.split()) >= 2][:12]
 
 
 def _stems(text: str) -> set[str]:

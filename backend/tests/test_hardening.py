@@ -24,7 +24,7 @@ def setup_module():
 
 
 def register(email: str, name: str = "Test Candidate") -> dict:
-    reg = client.post("/api/auth/register", json={"full_name": name, "email": email, "password": "password123"})
+    reg = client.post("/api/auth/register", json={"full_name": name, "email": email, "password": "password123", "accept_terms": True})
     assert reg.status_code == 200, reg.text
     verified = client.post("/api/auth/verify-email", json={"token": reg.json()["verification_token"]})
     return {"Authorization": f"Bearer {verified.json()['access_token']}"}
@@ -83,8 +83,8 @@ def test_password_change_revokes_other_sessions():
 
 def test_duplicate_registration_does_not_reveal_account():
     register("taken@example.com")
-    new = client.post("/api/auth/register", json={"full_name": "Someone", "email": "fresh@example.com", "password": "password123"})
-    dup = client.post("/api/auth/register", json={"full_name": "Someone", "email": "taken@example.com", "password": "password123"})
+    new = client.post("/api/auth/register", json={"full_name": "Someone", "email": "fresh@example.com", "password": "password123", "accept_terms": True})
+    dup = client.post("/api/auth/register", json={"full_name": "Someone", "email": "taken@example.com", "password": "password123", "accept_terms": True})
     assert new.json()["message"] == dup.json()["message"]
     assert "verification_token" not in dup.json()
 

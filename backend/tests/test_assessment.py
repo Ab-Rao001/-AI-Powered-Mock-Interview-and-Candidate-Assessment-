@@ -23,7 +23,7 @@ def setup_module():
 
 
 def headers(email):
-    reg = client.post("/api/auth/register", json={"full_name": "Rubric Tester", "email": email, "password": "password123"})
+    reg = client.post("/api/auth/register", json={"full_name": "Rubric Tester", "email": email, "password": "password123", "accept_terms": True})
     token = client.post("/api/auth/verify-email", json={"token": reg.json()["verification_token"]}).json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
 
@@ -38,9 +38,50 @@ def r(answer):
 
 def test_ai_scores_use_all_six_criteria(monkeypatch):
     monkeypatch.setattr(assessment, "complete_json", lambda *_, **__: AI_SCORES)
-    score = assessment.score_answer(q(), r("Indexes speed up lookups using a B-tree."), "Technical")
+    score = assessment.score_answer(q(), r("Indexes speed up lookups using a B-tree, at some cost to writes."), "Technical")
     assert score.method == "ai"
     assert (score.subject_knowledge, score.clarity) == (72, 85)
+
+
+GENEROUS = {**{field: 95 for field, _ in assessment.RUBRIC.values()},
+            "comments": "The answer correctly identifies B-trees.", "rewrite": "Define, example, result."}
+
+
+def use_llm_scorer(monkeypatch):
+    """ANSWER_SCORER=llm with a model running (tests pin the trained scorer and have no LLM)."""
+    monkeypatch.setattr(assessment.settings, "answer_scorer", "llm")
+    monkeypatch.setattr(assessment, "llm_available", lambda task: True)
+    monkeypatch.setattr(assessment, "complete_json", lambda *_, **__: GENEROUS)
+
+
+def test_ai_cannot_credit_an_answer_that_says_nothing(monkeypatch):
+    use_llm_scorer(monkeypatch)
+    score = assessment.score_answer(q(), r("I would keep it simple."), "Technical")
+    assert score.method == "ai"
+    for field, _ in assessment.RUBRIC.values():
+        assert getattr(score, field) <= 80, field  # capped by the trained model or the rules
+    assert score.accuracy <= 50 and score.completeness <= 50
+    assert "B-tree" not in score.comments  # the AI's description of content that is not there is dropped
+
+
+def test_ai_scores_for_an_off_topic_answer_are_capped(monkeypatch):
+    use_llm_scorer(monkeypatch)
+    monkeypatch.setattr(assessment.ml, "answer_label_probabilities", lambda *_: {
+        "correct": 0.05, "partially_correct_incomplete": 0.1, "contradictory": 0.05, "irrelevant": 0.6, "non_domain": 0.2})
+    monkeypatch.setattr(assessment.ml, "missing_points", lambda *_: ["B-tree"])
+    long_off_topic = "I would put a load balancer in front of the servers, cache hot reads and add read replicas to scale."
+    score = assessment.score_answer(q(), r(long_off_topic), "Technical")
+    assert score.relevance < 60 and score.accuracy < 60
+    assert (score.clarity, score.communication) == (95, 95)  # writing criteria are not capped for a full answer
+    assert "Not yet covered: B-tree" in score.comments
+
+
+def test_ai_scores_stand_when_the_trained_model_finds_the_answer_on_topic(monkeypatch):
+    use_llm_scorer(monkeypatch)
+    monkeypatch.setattr(assessment.ml, "answer_label_probabilities", lambda *_: {
+        "correct": 0.8, "partially_correct_incomplete": 0.1, "contradictory": 0.05, "irrelevant": 0.03, "non_domain": 0.02})
+    score = assessment.score_answer(q(), r("Indexes speed up lookups using a B-tree, at some cost to writes."), "Technical")
+    assert score.accuracy == 95 and score.comments == GENEROUS["comments"]
 
 
 @pytest.mark.parametrize("payload", [

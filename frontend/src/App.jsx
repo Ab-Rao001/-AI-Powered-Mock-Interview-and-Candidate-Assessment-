@@ -6,6 +6,8 @@ import { Empty } from './components/ui'
 import NotificationCenter from './components/NotificationCenter'
 import LiveProgress from './components/LiveProgress'
 import AuthScreen from './pages/AuthScreen'
+import LegalPage from './pages/LegalPage'
+import TermsUpdate from './components/TermsUpdate'
 import HomePage from './pages/HomePage'
 import PracticePage from './pages/PracticePage'
 import SessionPage from './pages/SessionPage'
@@ -138,6 +140,7 @@ function App() {
     } catch (e) { setError(e.message) } finally { setBusy(false) }
   }
 
+  if (location.pathname === '/privacy' || location.pathname === '/terms') return <LegalPage kind={location.pathname.slice(1)} />
   if (!token) return <AuthScreen onAuthenticated={signIn} error={error} clearError={() => setError('')} />
 
   const openReport = id => navigate(`/reports/${id}`)
@@ -171,7 +174,8 @@ function App() {
           <Route path="*" element={<Navigate to="/" replace />}/>
         </Routes>
       </main>
-      <footer className="footer">InterviewAI <span>·</span> Practice feedback describes your submitted answers. It is not a hiring decision or a measure of personality.</footer>
+      <footer className="footer">InterviewAI <span>·</span> Practice feedback describes your submitted answers. It is not a hiring decision or a measure of personality. <span>·</span> <a href="/privacy">Privacy</a> <span>·</span> <a href="/terms">Terms</a></footer>
+      {user && user.terms_accepted === false && <TermsUpdate onAccepted={setUser} onError={setError} />}
     </div>
     {toast && <div className="toast" role="status">✓ &nbsp;{toast}</div>}
   </div>

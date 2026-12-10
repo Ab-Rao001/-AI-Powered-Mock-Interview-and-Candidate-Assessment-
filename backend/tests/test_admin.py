@@ -21,7 +21,7 @@ def setup_module():
 
 
 def register(email, admin=False):
-    reg = client.post("/api/auth/register", json={"full_name": "Admin Tester", "email": email, "password": "password123"})
+    reg = client.post("/api/auth/register", json={"full_name": "Admin Tester", "email": email, "password": "password123", "accept_terms": True})
     token = client.post("/api/auth/verify-email", json={"token": reg.json()["verification_token"]}).json()["access_token"]
     if admin:
         db = SessionLocal()

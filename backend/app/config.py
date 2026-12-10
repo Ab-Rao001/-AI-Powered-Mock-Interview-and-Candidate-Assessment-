@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     ollama_timeout_seconds: float = 180     # CPU inference is slow
     ollama_context: int = 6144
     ollama_threads: int = 0                 # 0 = Ollama default; all cores is ~10% faster on hybrid CPUs
+    ollama_parallel: int = 1                # requests Ollama runs at once (its OLLAMA_NUM_PARALLEL); 1 on a CPU
     # Who scores answers: "model" (trained classifier, measured accuracy; LLM writes the feedback)
     # or "llm" (Qwen3 scores all six criteria; use once the fine-tuned evaluator beats the classifier).
     answer_scorer: str = "model"
@@ -55,6 +56,12 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 10 * 1024 * 1024
     login_max_attempts: int = 5
     login_lock_minutes: int = 15
+    # Who runs this service and how to reach them: shown in the Privacy Policy and Terms. Required in production.
+    operator_name: str = ""
+    operator_address: str = ""
+    contact_email: str = ""
+    # How long database backups are kept (scripts/backup.py); stated in the Privacy Policy.
+    backup_retention_days: int = 14
     captcha_required: bool = False
     turnstile_site_key: str = ""
     turnstile_secret_key: str = ""
@@ -81,6 +88,8 @@ class Settings(BaseSettings):
             issues.append("ALLOWED_HOSTS must list the deployed application host without a wildcard")
         if not self.captcha_required or not self.turnstile_site_key or not self.turnstile_secret_key:
             issues.append("CAPTCHA_REQUIRED, TURNSTILE_SITE_KEY, and TURNSTILE_SECRET_KEY are required in production")
+        if not self.operator_name.strip() or "@" not in self.contact_email:
+            issues.append("OPERATOR_NAME and CONTACT_EMAIL are required (they appear in the Privacy Policy and Terms)")
         if any("localhost" in origin or "127.0.0.1" in origin for origin in self.cors_origin_list):
             issues.append("CORS_ORIGINS must not contain localhost in production")
         public_origin = urlparse(self.public_app_url)

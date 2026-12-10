@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.deps import get_current_user
+from app.legal import TERMS_VERSION, legal_facts
 from app.models import EmailToken, User
 from app.security import create_access_token, hash_password, new_email_token, verify_password_or_dummy
 from app.services.mail import send_email
@@ -21,6 +22,7 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     captcha_token: str | None = Field(default=None, max_length=2048)
+    accept_terms: bool = False
 
 
 class LoginIn(BaseModel):
@@ -72,6 +74,7 @@ def _public_user(user: User) -> dict:
         "email": user.email,
         "email_verified": user.email_verified,
         "is_admin": user.is_admin,
+        "terms_accepted": user.terms_version == TERMS_VERSION,
         "education": user.education,
         "field_of_study": user.field_of_study,
         "experience_level": user.experience_level,
@@ -89,6 +92,22 @@ def _public_user(user: User) -> dict:
     }
 
 
+@router.get("/legal")
+def legal():
+    """Public: what the Privacy Policy and Terms need to describe this installation (operator, services used)."""
+    return legal_facts()
+
+
+@router.post("/accept-terms")
+def accept_terms(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Record that the signed-in account accepted the current Terms and Privacy Policy."""
+    user.terms_version = TERMS_VERSION
+    user.terms_accepted_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
+    return _public_user(user)
+
+
 @router.get("/security-config")
 def security_config():
     return {"captcha_required": settings.captcha_required, "site_key": settings.turnstile_site_key if settings.captcha_required else ""}
@@ -97,6 +116,8 @@ def security_config():
 @router.post("/register")
 def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     require_captcha(body.captcha_token, request.client.host if request.client else None)
+    if not body.accept_terms:
+        raise HTTPException(400, "Accept the Terms and Privacy Policy to create an account")
     email = body.email.lower()
     generic = {"message": "Account created. Verify your email before signing in.", "email_sent": False}
     existing = db.query(User).filter(User.email == email).first()
@@ -113,7 +134,8 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
         except Exception:
             generic["email_sent"] = False
         return generic
-    user = User(full_name=body.full_name.strip(), email=email, password_hash=hash_password(body.password))
+    user = User(full_name=body.full_name.strip(), email=email, password_hash=hash_password(body.password),
+                terms_version=TERMS_VERSION, terms_accepted_at=datetime.now(timezone.utc))
     db.add(user)
     db.commit()
     db.refresh(user)

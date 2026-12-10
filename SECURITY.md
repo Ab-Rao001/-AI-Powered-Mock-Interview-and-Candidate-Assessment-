@@ -42,6 +42,10 @@ The screenshot is treated as a checklist reference. Controls below describe this
 | Background scoring | Answers are scored in a worker thread from plain snapshots (no database session), keyed by answer id and text, so an edited answer is scored again and one user's work cannot be reused for another. |
 | CSP | Google Fonts hosts are allowed explicitly for styles and fonts; nothing else was widened. |
 | Installable app | The service worker caches only the app shell and hashed build assets, never `/api/` responses, so personal data is not stored offline. `sw.js` is served uncached so updates apply on the next visit. |
+| Terms and consent | Sign-up is refused without accepting the Terms and Privacy Policy; the accepted version and time are stored. A new version blocks the app with an accept prompt until the user accepts or leaves. The policy text is built from the running configuration, so it cannot claim a service (cloud AI, email, web search, CAPTCHA) that is off, or omit one that is on. |
+| Data export | `GET /api/profile/export` returns only the signed-in account's data (owner-scoped queries), never password hashes or stored file paths. |
+| Backups | `scripts/backup.py` writes database and upload backups with checksums and deletes them after `BACKUP_RETENTION_DAYS`. The `backups/` folder holds personal data: it is ignored by Git and must be kept private and copied off the server over an encrypted channel. |
+| AI score guard | With `ANSWER_SCORER=llm`, an answer under 8 words or judged off-topic by the trained classifier cannot score above the classifier, so an LLM cannot hand out high scores (or invented praise) for an answer that says nothing. |
 | Live progress | Progress entries hold step labels and timings only (no CV or answer text), are visible only to the account that started the request, and expire after 10 minutes. The id is client-generated and validated. |
 
 ## Production release checklist
@@ -50,5 +54,7 @@ The screenshot is treated as a checklist reference. Controls below describe this
 - Set `PUBLIC_APP_URL` to the public HTTPS site, `CORS_ORIGINS` to its HTTPS origin, and `ALLOWED_HOSTS` to its exact hostname.
 - Set `CAPTCHA_REQUIRED=true` and provide the matching Cloudflare Turnstile site and secret keys.
 - Terminate TLS at a trusted ingress, forward the original scheme/client IP correctly, and keep API/database ports private.
-- Configure persistent backups and retention for PostgreSQL and the private uploads volume.
+- Set `OPERATOR_NAME` and `CONTACT_EMAIL` (shown in the Privacy Policy and Terms) and have both documents reviewed by a lawyer.
+- Schedule `scripts/backup.py` daily, copy its output off the server, and test a restore; keep `BACKUP_RETENTION_DAYS` equal to what the Privacy Policy promises.
+- Point an uptime monitor at `/api/health` (503 when the database is down).
 - CI runs backend tests, frontend lint/build, `npm audit`, and `pip-audit -r backend/requirements.txt` on pushes and pull requests.

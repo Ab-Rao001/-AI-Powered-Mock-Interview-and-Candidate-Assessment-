@@ -9,6 +9,13 @@ from app.services import assessment
 from app.services.documents import UploadTooLarge, read_upload
 
 
+def setup_module():
+    # Some tests here use the API; create the schema so this file also runs on its own.
+    from app.database import Base, engine
+
+    Base.metadata.create_all(bind=engine)
+
+
 class MemoryUpload:
     def __init__(self, data):
         self.data = data
@@ -57,8 +64,12 @@ def test_production_requires_exact_host_and_turnstile_keys():
         "captcha_required": True,
         "turnstile_site_key": "site-key",
         "turnstile_secret_key": "secret-key",
+        "operator_name": "Example Operator",
+        "contact_email": "privacy@example.com",
     }
     assert Settings(**base).allowed_host_list == ["app.example.com"]
+    with pytest.raises(ValueError, match="OPERATOR_NAME and CONTACT_EMAIL"):
+        Settings(**{**base, "contact_email": ""})
     with pytest.raises(ValueError, match="ALLOWED_HOSTS must list"):
         Settings(**{**base, "allowed_hosts": "*"})
 
@@ -88,11 +99,11 @@ def test_security_headers_and_public_captcha_enforcement(monkeypatch):
     assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
 
     monkeypatch.setattr(settings, "captcha_required", True)
-    rejected = client.post("/api/auth/register", json={"full_name": "Captcha User", "email": "captcha@example.com", "password": "password123"})
+    rejected = client.post("/api/auth/register", json={"full_name": "Captcha User", "email": "captcha@example.com", "password": "password123", "accept_terms": True})
     assert rejected.status_code == 400
     monkeypatch.setattr(captcha.httpx, "post", lambda *args, **kwargs: SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"success": True}))
     monkeypatch.setattr(settings, "app_env", "testing")
-    accepted = client.post("/api/auth/register", json={"full_name": "Captcha User", "email": "captcha@example.com", "password": "password123", "captcha_token": "valid-test-token"})
+    accepted = client.post("/api/auth/register", json={"full_name": "Captcha User", "email": "captcha@example.com", "password": "password123", "captcha_token": "valid-test-token", "accept_terms": True})
     assert accepted.status_code == 200
 
 
@@ -154,3 +165,21 @@ def test_invalid_llm_scores_fall_back_to_local_rubric(monkeypatch, model_result)
         expected.comments,
         expected.rewrite,
     )
+
+
+def test_health_reports_an_unreachable_database(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+    from app import database
+
+    client = TestClient(main.app)
+
+    class Down:
+        def connect(self):
+            raise RuntimeError("database is down")
+
+    monkeypatch.setattr(database, "engine", Down())
+    response = client.get("/api/health")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}

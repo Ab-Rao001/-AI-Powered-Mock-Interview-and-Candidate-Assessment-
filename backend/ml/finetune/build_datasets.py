@@ -9,6 +9,10 @@ recorder), so the fine-tuned model sees exactly what the app sends at run time. 
 * ``questions``/``government_questions`` and ``cv_analysis``: teacher drafts that are kept only if
   they pass the same checks the app applies (citations, duplicates, verbatim CV evidence that
   actually supports the claim).
+* panel interviews (services/panel.py): each member's block of questions, written in that member's voice after the
+  questions already asked (kept only if they pass the app's checks and repeat nothing already asked), and the
+  member's cross-questions on real SciEntsBank answers (incomplete or wrong answers must be pressed; a correct one
+  may be let go with null).
 
 The teacher is a larger Qwen3 model run on a free Colab/Kaggle GPU (notebook 1). Everything a
 teacher wrote is marked ``"source": "teacher"`` in the output; nothing here is presented as human-labelled.
@@ -53,9 +57,10 @@ BACKEND = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BACKEND))
 
 from app.config import settings  # noqa: E402
+from app.data.question_bank import BANK  # noqa: E402
 from app.data.roles import ROLES  # noqa: E402
 from app.ml import models as ml  # noqa: E402
-from app.services import assessment, cv_analysis, llm, news, questions, research  # noqa: E402
+from app.services import assessment, cv_analysis, llm, news, panel, questions, research  # noqa: E402
 from app.services.retrieval import normalise, quote_in_text, tokens  # noqa: E402
 
 DATA = BACKEND / "ml" / "data"
@@ -81,6 +86,9 @@ N_FOLLOW_UP_NONE = 200
 N_CV = 300
 N_EVAL_HELD_OUT = 300
 N_FOLLOW_UP_HELD_OUT = 200
+N_PANEL_ROUNDS = 12        # each round: every role x every member of its panel writes one block of questions
+N_CROSS = 450              # cross-questions on incomplete or wrong answers
+N_CROSS_CORRECT = 150      # and on correct ones (the member may move on: null)
 
 
 class Recorder:
@@ -159,22 +167,37 @@ def _curated(role) -> list:
                relevant_content=s["content"]) for s in research.curated_for(role)]
 
 
+def _interview(meta_or_args: dict) -> NS:
+    return NS(id="i", interview_type=meta_or_args["interview_type"], difficulty=meta_or_args["difficulty"], duration_minutes=15,
+              question_source=meta_or_args.get("question_source", "role"), selected_topics="[]", coding_language="",
+              interview_format="panel" if meta_or_args.get("panelist") else "single")
+
+
 def _question_request(requests: list, item: dict, interview_type: str, difficulty: str, count: int, sources: list,
-                      excerpts: list | None = None, syllabus_title: str = "", question_source: str = "role", news: int = 0) -> None:
-    """Capture the app's question prompt for one interview setup and queue it for the teacher."""
+                      excerpts: list | None = None, syllabus_title: str = "", question_source: str = "role", news: int = 0,
+                      panelist: str | None = None, asked: list[str] | None = None) -> None:
+    """Capture the app's question prompt for one interview setup and queue it for the teacher.
+    ``panelist``: a panel member's key (their block of a panel interview); ``asked``: questions already in the interview."""
     role = _role(item)
-    interview = NS(id="i", interview_type=interview_type, difficulty=difficulty, duration_minutes=15,
-                   question_source=question_source, selected_topics="[]", coding_language="")
+    meta = {"role": item, "interview_type": interview_type, "difficulty": difficulty, "count": count,
+            "sources": [vars(s) for s in sources], "excerpts": excerpts or [], "syllabus_title": syllabus_title,
+            "question_source": question_source, "news": news, "panelist": panelist, "asked": asked or []}
     syllabus = NS(title=syllabus_title) if excerpts else None
     rec = Recorder()
     with mock.patch.object(questions, "complete_json", rec):
-        questions._from_llm(role, interview, None, syllabus, sources, excerpts or [], count, news)
-    requests.append({
-        "id": f"q-{len(requests)}", "kind": "questions", "teacher": {**rec.calls[0], "max_tokens": 1400},
-        "meta": {"role": item, "interview_type": interview_type, "difficulty": difficulty, "count": count,
-                 "sources": [vars(s) for s in sources], "excerpts": excerpts or [], "syllabus_title": syllabus_title,
-                 "question_source": question_source, "news": news},
-    })
+        questions._from_llm(role, _interview(meta), None, syllabus, sources, excerpts or [], count, news,
+                            panelist=panel.member(role, panelist), asked=asked or [])
+    requests.append({"id": f"q-{len(requests)}", "kind": "questions", "teacher": {**rec.calls[0], "max_tokens": 1400}, "meta": meta})
+
+
+def _bank_for(item: dict) -> list[str]:
+    return [b["question"] for b in BANK if "*" in b["roles"] or item["role_name"] in b["roles"]]
+
+
+def _asked(item: dict, rng: random.Random, most: int) -> list[str]:
+    """Questions an interview has already asked (as the app passes them when it writes the rest)."""
+    bank = _bank_for(item)
+    return rng.sample(bank, min(len(bank), rng.randint(0, most)))
 
 
 def question_requests(rng: random.Random) -> list[dict]:
@@ -186,7 +209,64 @@ def question_requests(rng: random.Random) -> list[dict]:
         for interview_type in types:
             for difficulty in DIFFICULTIES:
                 sources = _curated(_role(item)) if rng.random() < 0.5 else []
-                _question_request(requests, item, interview_type, difficulty, rng.choice([4, 5, 7]), sources)
+                # Half are the rest of an interview that started with two bank questions (questions_status "writing").
+                asked = _asked(item, rng, 2) if rng.random() < 0.5 else []
+                _question_request(requests, item, interview_type, difficulty, rng.choice([3, 4, 5, 7]), sources, asked=asked)
+    return requests
+
+
+def panel_question_requests(rng: random.Random, news_items: list[dict]) -> list[dict]:
+    """Panel interviews: every role x every member of its panel, each writing one block in their own voice after the
+    questions already asked. The current-affairs member writes from today's reports when there are some."""
+    reports = [i for i in news_items if i["split"] == "train"]
+    requests: list[dict] = []
+    for _ in range(N_PANEL_ROUNDS):
+        for item in ROLES:
+            role = _role(item)
+            government = item["category"].lower() == "government"
+            for member in panel.members(role):
+                count = rng.choice([2, 3, 4, 5, 6])
+                asked = [panel.opening(role)["question"]] + _asked(item, rng, 6)
+                sources, news_count = [], 0
+                if member.news and reports and rng.random() < 0.7:
+                    chosen = [_news_source(i) for i in rng.sample(reports, min(rng.choice([2, 3, 4]), len(reports)))]
+                    sources = chosen + _curated(role)
+                    news_count = max(1, min(count // 2, len(chosen)))
+                elif rng.random() < 0.5:
+                    sources = _curated(role)
+                _question_request(requests, item, "Government" if government else "Mixed", rng.choice(DIFFICULTIES), count,
+                                  sources, news=news_count, panelist=member.key, asked=asked)
+    return [{**r, "id": f"pq-{i}"} for i, r in enumerate(requests)]
+
+
+CROSS_ROLES = ["Lecturer (Public Service Commission)", "FPSC / PPSC General Recruitment", "Computer Science Graduate (General)"]
+
+
+def cross_question_prompt(row: dict, item: dict, member_key: str) -> dict:
+    """Capture the app's panel cross-question prompt for a real (SciEntsBank) answer to a subject question."""
+    role = _role(item)
+    question = NS(question_text=row["question"], reference_points=row["reference_answer"], category="Role knowledge",
+                  panelist=member_key, source_excerpt="")
+    rec = Recorder()
+    with mock.patch.object(questions, "complete_json", rec), mock.patch.object(questions, "local_busy", lambda *_: False):
+        questions.cross_question(question, row["student_answer"], [], NS(interview_type="Government"), role, 0)
+    return rec.calls[0]
+
+
+def cross_question_requests(rows: list[dict], rng: random.Random) -> list[dict]:
+    """The subject specialist (or technical lead) pressing on real student answers: incomplete and wrong ones, and some
+    correct ones, where moving on (null) is allowed."""
+    roles = {r["role_name"]: r for r in ROLES}
+    weak = [r for r in rows if r["label"] in {"partially_correct_incomplete", "contradictory"}]
+    good = [r for r in rows if r["label"] == "correct"]
+    chosen = rng.sample(weak, min(N_CROSS, len(weak))) + rng.sample(good, min(N_CROSS_CORRECT, len(good)))
+    requests = []
+    for row in chosen:
+        item = roles[rng.choice(CROSS_ROLES)]
+        member = "expert" if item["category"] == "government" else "lead"
+        call = cross_question_prompt(row, item, member)
+        requests.append({"id": f"x-{len(requests)}", "kind": "cross_question", "teacher": {**call, "max_tokens": 150},
+                         "meta": {"label": row["label"], "question": row["question"]}})
     return requests
 
 
@@ -331,6 +411,9 @@ def build_requests() -> None:
             direct.append({"task": "follow_up", "source": "scientsbank-label",
                            "messages": _message_pair(prompts["decide"]) + [{"role": "assistant", "content": json.dumps({"follow_up": None})}]})
 
+    print("Panel cross-question prompts", flush=True)
+    follow_used = {id(r) for r in incomplete + complete}
+    requests += cross_question_requests([r for r in rest if id(r) not in follow_used], rng)
     print("Question prompts", flush=True)
     requests += question_requests(rng)
     print("Syllabus question prompts", flush=True)
@@ -338,7 +421,10 @@ def build_requests() -> None:
     print("CV prompts", flush=True)
     requests += cv_requests(rng)
     print("Current-affairs prompts", flush=True)
-    requests += news_requests(news_corpus(), rng)
+    corpus = news_corpus()
+    requests += news_requests(corpus, rng)
+    print("Panel question prompts", flush=True)
+    requests += panel_question_requests(rng, corpus)
 
     # Held-out sets: unseen questions (test-uq), never used for training.
     held = scientsbank("test-uq")
@@ -672,12 +758,14 @@ def assemble_one(request: dict, payload: dict) -> tuple[list[dict], str]:
     if kind == "questions":
         role, count = _role(meta["role"]), meta["count"]
         excerpts = meta.get("excerpts") or []
-        interview = NS(id="i", interview_type=meta["interview_type"], difficulty=meta["difficulty"], duration_minutes=15,
-                       question_source=meta.get("question_source", "role"), selected_topics="[]", coding_language="")
+        interview = _interview(meta)
         sources = [NS(**s) for s in meta["sources"]]
         syllabus = NS(title=meta.get("syllabus_title", "")) if excerpts else None
         with mock.patch.object(questions, "complete_json", Recorder(payload)):
-            cleaned = questions._from_llm(role, interview, None, syllabus, sources, excerpts, count, meta.get("news", 0)) or []
+            cleaned = questions._from_llm(role, interview, None, syllabus, sources, excerpts, count, meta.get("news", 0),
+                                          panelist=panel.member(role, meta.get("panelist")), asked=meta.get("asked") or []) or []
+        asked = meta.get("asked") or []
+        cleaned = [q for q in cleaned if not any(questions._jaccard(q["question"], a) > 0.6 for a in asked)]
         wanted_news = meta.get("news", 0)
         if wanted_news and sum(1 for q in cleaned if q.get("news")) != wanted_news:
             return [], f"not exactly {wanted_news} questions from the news reports"
@@ -691,6 +779,18 @@ def assemble_one(request: dict, payload: dict) -> tuple[list[dict], str]:
             return [], f"only {len(kept)} of {count} questions passed the app's checks"
         task = request["teacher"]["task"]
         return [{"task": task, "source": "teacher", "messages": _assistant(_message_pair(request["teacher"]), {"questions": kept[:count]})}], ""
+    if kind == "cross_question":
+        raw = payload.get("follow_up")
+        if raw is None:
+            if meta["label"] != "correct":
+                return [], "moved on from an incomplete or wrong answer"
+            return [{"task": "follow_up", "source": "scientsbank-label+teacher",
+                     "messages": _assistant(_message_pair(request["teacher"]), {"follow_up": None})}], ""
+        text = _clean_text(raw, 12, 300)
+        if not text or "?" not in text or questions._jaccard(text, meta["question"]) > 0.7:
+            return [], "not a single new question"
+        return [{"task": "follow_up", "source": "scientsbank-label+teacher",
+                 "messages": _assistant(_message_pair(request["teacher"]), {"follow_up": text})}], ""
     if kind == "news_answers":
         return assemble_news_answers(meta, payload)
     if kind == "cv":

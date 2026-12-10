@@ -34,7 +34,9 @@ class Settings(BaseSettings):
     # collect the text (data_collection: deny). Free use is limited to 50 requests a day ($10 credit: 1,000).
     openrouter_api_key: str = ""
     openrouter_model: str = "openrouter/free"
-    cloud_order: str = "groq,openrouter,gemini,openai"
+    # Gemini before OpenRouter: a free Gemini key only writes questions, so CVs and answers still go Groq, then
+    # OpenRouter, while question writing gets Gemini's quick reply before OpenRouter's slower free models.
+    cloud_order: str = "groq,gemini,openrouter,openai"
     # A free Gemini key: Google may use what it receives to improve its products, and its terms say not to send
     # personal information, so it only writes questions from role descriptions, research and news; never CVs,
     # uploads or answers. False once billing is enabled on the key's Google Cloud project.
@@ -45,8 +47,10 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-6-luna"        # OpenAI's replacement for gpt-4o-mini (shut down 2027-01-14)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-flash-latest"  # Google's alias for its current Flash model (2.0 Flash shut down 2026-06-01)
-    llm_timeout_seconds: float = 30
+    # Tried in order: Google's alias for its current Flash model (2.0 Flash shut down 2026-06-01), then Flash-Lite,
+    # which Google recommends for new projects, when the alias is overloaded ("high demand") or retired.
+    gemini_model: str = "gemini-flash-latest,gemini-3.5-flash-lite"
+    llm_timeout_seconds: float = 30         # the whole cloud reply, not just each read: then the next provider
     # With a cloud key set, a request goes to the cloud when the local model is already busy, instead of waiting
     # in line (up to minutes on a CPU) or falling back to non-AI wording. False: the cloud only when Ollama is down.
     cloud_when_local_busy: bool = True

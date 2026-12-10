@@ -6,7 +6,7 @@ Providers, in order of preference:
    project assigned it, e.g. Qwen3 for CV analysis and question generation, Gemma 3 for
    topic extraction and report summaries. Fine-tuned models are used by changing the model
    names in the settings (``OLLAMA_MAIN_MODEL`` / ``OLLAMA_LIGHT_MODEL``).
-2. **Cloud models** whose keys are set, in ``CLOUD_ORDER`` (default Groq, OpenRouter, Gemini, then any
+2. **Cloud models** whose keys are set, in ``CLOUD_ORDER`` (default Groq, Gemini, OpenRouter, then any
    OpenAI-compatible API): when the local model is down, fails, or (``CLOUD_WHEN_LOCAL_BUSY``) is already working.
    A provider that refuses or times out is rested for a while and the next one is tried. A free Gemini key never
    receives personal text (CVs, uploads, answers): Google may use free-tier data to improve its products.
@@ -323,33 +323,57 @@ def _ollama_call(model: str, system: str, user: str, constrained: bool, schema: 
     return _parse_json(body["message"]["content"])
 
 
+def _post(url: str, headers: dict, body: dict) -> httpx.Response:
+    """POST with a deadline for the whole reply (LLM_TIMEOUT_SECONDS). Some gateways send keep-alive spaces while a
+    slow model thinks, so a timeout per read alone would let a candidate wait for minutes."""
+    deadline = time.monotonic() + settings.llm_timeout_seconds
+    with httpx.stream("POST", url, headers=headers, json=body, timeout=settings.llm_timeout_seconds) as response:
+        content = b""
+        for chunk in response.iter_bytes():
+            content += chunk
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("no complete reply within LLM_TIMEOUT_SECONDS", request=response.request)
+        return httpx.Response(response.status_code, content=content, request=response.request,
+                              headers={"content-type": response.headers.get("content-type", "application/json")})
+
+
 def _chat(base_url: str, key: str, model: str, system: str, user: str, extra: dict | None = None) -> dict:
     """An OpenAI-compatible chat completions API (Groq, OpenRouter, OpenAI, ...)."""
     url = base_url.rstrip("/") + "/chat/completions"
     headers = {"Authorization": f"Bearer {key}"}
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    response = httpx.post(url, headers=headers, timeout=settings.llm_timeout_seconds, json={
-        "model": model, "temperature": 0.3, "response_format": {"type": "json_object"}, "messages": messages, **(extra or {})})
+    response = _post(url, headers, {"model": model, "temperature": 0.3, "response_format": {"type": "json_object"},
+                                    "messages": messages, **(extra or {})})
     if response.status_code in (400, 422):
         # Reasoning models refuse a temperature and some providers or models refuse JSON mode: ask plainly instead.
         messages[0] = {"role": "system", "content": system + " Reply with the JSON object only."}
-        response = httpx.post(url, headers=headers, timeout=settings.llm_timeout_seconds,
-                              json={"model": model, "messages": messages, **(extra or {})})
+        response = _post(url, headers, {"model": model, "messages": messages, **(extra or {})})
     response.raise_for_status()
     return _parse_json(response.json()["choices"][0]["message"]["content"] or "")
 
 
+def gemini_models() -> list[str]:
+    return [m.strip() for m in settings.gemini_model.split(",") if m.strip()]
+
+
 def _gemini(system: str, user: str) -> dict:
-    # The key travels in a header, not the URL, so it cannot leak into proxy or error logs.
-    response = httpx.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
-        headers={"x-goog-api-key": settings.gemini_api_key},
-        json={
-            "system_instruction": {"parts": [{"text": system}]},
-            "contents": [{"parts": [{"text": user}]}],
-            "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
-        },
-        timeout=settings.llm_timeout_seconds,
-    )
-    response.raise_for_status()
-    return json.loads(response.json()["candidates"][0]["content"]["parts"][0]["text"])
+    """GEMINI_MODEL may list backups: a model that is retired (404), over its limit (429) or overloaded (503,
+    "high demand") hands the request to the next one."""
+    models = gemini_models()
+    for index, model in enumerate(models):
+        # The key travels in a header, not the URL, so it cannot leak into proxy or error logs.
+        response = _post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            {"x-goog-api-key": settings.gemini_api_key},
+            {
+                "system_instruction": {"parts": [{"text": system}]},
+                "contents": [{"parts": [{"text": user}]}],
+                "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
+            },
+        )
+        if response.status_code in (404, 429, 503) and index < len(models) - 1:
+            logger.info("Gemini model %s answered HTTP %s; trying %s", model, response.status_code, models[index + 1])
+            continue
+        response.raise_for_status()
+        return _parse_json(response.json()["candidates"][0]["content"]["parts"][0]["text"])
+    raise ValueError("GEMINI_MODEL lists no model")

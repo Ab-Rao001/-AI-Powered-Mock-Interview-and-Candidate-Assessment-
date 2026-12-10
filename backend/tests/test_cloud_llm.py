@@ -40,7 +40,7 @@ def groq(monkeypatch):
 
     def install(*replies):
         fake = FakeCloud(*replies)
-        monkeypatch.setattr(llm.httpx, "post", fake.post)
+        monkeypatch.setattr(llm, "_post", lambda url, headers, body: fake.post(url, headers=headers, json=body))
         return fake
     return install
 
@@ -111,7 +111,7 @@ def test_a_local_gateway_is_described_honestly(groq, monkeypatch):
 
 def test_retired_model_names_are_not_the_defaults():
     defaults = Settings.model_fields
-    assert defaults["gemini_model"].default == "gemini-flash-latest"
+    assert defaults["gemini_model"].default.startswith("gemini-flash-latest,")
     assert defaults["openai_model"].default not in {"gpt-4o-mini", "gpt-4o-mini-2024-07-18"}
 
 
@@ -134,7 +134,7 @@ def clouds(monkeypatch):
             status, content = replies[host]
             body = {"choices": [{"message": {"content": content}}]} if status == 200 else {"error": {}}
             return httpx.Response(status, json=body, request=httpx.Request("POST", url))
-        monkeypatch.setattr(llm.httpx, "post", post)
+        monkeypatch.setattr(llm, "_post", lambda url, headers, body: post(url, headers=headers, json=body))
         monkeypatch.setattr(llm, "_gemini", lambda system, user: calls.append({"host": "gemini", "user": user}) or (gemini or {"ok": "gemini"}))
         return calls
     return install
@@ -161,7 +161,7 @@ def test_free_gemini_never_receives_personal_text(clouds, monkeypatch):
     monkeypatch.setattr(llm, "_resting", {})
     calls.clear()
     assert llm.complete_json("s", "Role: Civil Services", task="government_questions") == {"ok": "gemini"}
-    assert [c["host"] for c in calls] == ["api.groq.com", "openrouter.ai", "gemini"]
+    assert [c["host"] for c in calls] == ["api.groq.com", "gemini"]  # questions: Gemini's quick reply before OpenRouter
     monkeypatch.setattr(llm, "_resting", {})
     calls.clear()
     assert llm.complete_json("s", "CV: ...", task="questions", personal=True) is None
@@ -227,3 +227,68 @@ def test_new_ai_providers_are_named_and_accounts_asked_to_accept_again(clouds, m
     assert facts["terms_version"].startswith(TERMS_VERSION + ".") and facts["terms_date"] == TERMS_VERSION
     assert client.get("/api/auth/me", headers=headers).json()["terms_accepted"] is False  # a new recipient of CVs
     assert client.post("/api/auth/accept-terms", headers=headers).json()["terms_accepted"] is True
+
+
+def test_an_overloaded_gemini_model_hands_over_to_the_next(monkeypatch):
+    monkeypatch.setattr(settings, "gemini_api_key", "gemini-test")
+    monkeypatch.setattr(settings, "gemini_model", "gemini-flash-latest, gemini-3.5-flash-lite")
+    seen = []
+
+    def post(url, headers=None, json=None, **_):
+        seen.append(url.split("/models/")[1].split(":")[0])
+        if len(seen) == 1:
+            return httpx.Response(503, json={"error": {"message": "high demand"}}, request=httpx.Request("POST", url))
+        body = {"candidates": [{"content": {"parts": [{"text": '```json\n{"question": "q"}\n```'}]}}]}
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+    monkeypatch.setattr(llm, "_post", lambda url, headers, body: post(url, headers=headers, json=body))
+    assert llm._gemini("s", "u") == {"question": "q"}
+    assert seen == ["gemini-flash-latest", "gemini-3.5-flash-lite"]
+    seen.clear()
+    monkeypatch.setattr(settings, "gemini_model", "gemini-flash-latest")
+    with pytest.raises(httpx.HTTPStatusError):  # no backup: the chain moves on to the next provider
+        llm._gemini("s", "u")
+
+
+def test_a_slow_reply_is_cut_off_at_the_deadline(monkeypatch):
+    """A gateway that sends keep-alive spaces while a slow model thinks must not keep a candidate waiting."""
+    clock = [0.0]
+    monkeypatch.setattr(llm.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(settings, "llm_timeout_seconds", 30)
+
+    class Stream:
+        status_code, headers, request = 200, {}, httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def iter_bytes(self):
+            while True:
+                clock[0] += 10
+                yield b" "
+    monkeypatch.setattr(llm.httpx, "stream", lambda *a, **k: Stream())
+    with pytest.raises(httpx.ReadTimeout):
+        llm._post("https://openrouter.ai/api/v1/chat/completions", {}, {})
+    assert clock[0] <= 40
+
+
+def test_a_complete_reply_is_returned_as_a_response(monkeypatch):
+    class Stream:
+        status_code, headers, request = 429, {"content-type": "application/json"}, httpx.Request("POST", "https://api.groq.com/x")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def iter_bytes(self):
+            yield b'{"error": '
+            yield b'{"message": "limit"}}'
+    monkeypatch.setattr(llm.httpx, "stream", lambda *a, **k: Stream())
+    response = llm._post("https://api.groq.com/x", {}, {})
+    assert response.status_code == 429 and response.json() == {"error": {"message": "limit"}}
+    with pytest.raises(httpx.HTTPStatusError):
+        response.raise_for_status()

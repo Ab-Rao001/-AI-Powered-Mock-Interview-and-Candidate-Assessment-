@@ -38,7 +38,7 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
     </section>}
     <section className="panel answer-review"><div className="panel-heading"><div><h2>Answer review</h2><p>Each question, your response, and feedback on it.</p></div></div>
       {(content.answers || []).map((a, i) => <details key={`${a.question}-${i}`}>
-        <summary>{a.is_followup ? 'Follow-up: ' : ''}{a.question}<span>{a.average != null ? ` · ${a.average}%` : a.relevance != null ? ` · ${a.relevance}% relevance` : ''}</span></summary>
+        <summary>{a.panelist_title && <span className="chip panel-chip">{a.panelist_title}</span>} {a.is_followup ? (a.panelist_title ? 'Cross-question: ' : 'Follow-up: ') : ''}{a.question}<span>{a.average != null ? ` · ${a.average}%` : a.relevance != null ? ` · ${a.relevance}% relevance` : ''}</span></summary>
         {a.previous && <div className={`attempt-compare ${a.average >= a.previous.average ? 'up' : 'down'}`}><b>{a.average >= a.previous.average ? '▲' : '▼'} {a.previous.average}% → {a.average}%</b><span>compared with your last attempt at this question{a.previous.attempts > 1 ? ` (${a.previous.attempts + 1} attempts in total)` : ''}</span><details><summary>Show your previous answer</summary><p>{a.previous.answer}</p></details></div>}
         <p><b>Your answer:</b> {a.answer}</p>
         {a.scores && <div className="score-chips">{Object.entries(a.scores).map(([name, value]) => <span className="chip" key={name}>{name} {value}</span>)}<span className="chip muted-chip">{METHOD_NAMES[a.method] || METHOD_NAMES.rules}</span></div>}

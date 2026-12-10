@@ -22,10 +22,19 @@ from app.models import (
     Syllabus,
     User,
 )
-from app.services import progress, reports, transcription
+from app.services import panel, progress, reports, transcription
 from app.services.documents import dumps, loads
 from app.services.llm import llm_available
-from app.services.questions import GOVERNMENT_CATEGORIES, build_questions, follow_up, starter_questions, write_rest_later
+from app.services.questions import (
+    GOVERNMENT_CATEGORIES,
+    build_panel,
+    build_questions,
+    cross_question,
+    follow_up,
+    planned_count,
+    starter_questions,
+    write_rest_later,
+)
 from app.services.reports_pdf import write_report_pdf
 from app.services.speech import analyze_speech
 
@@ -45,6 +54,7 @@ class InterviewIn(BaseModel):
     selected_topics: list[str] = []
     scheduled_at: datetime | None = None
     start_now: bool = True
+    interview_format: str = "single"  # "panel": several members take turns and cross-question (services/panel.py)
 
 
 class AnswerIn(BaseModel):
@@ -112,6 +122,8 @@ def _question_out(q: Question) -> dict:
         "source_url": q.source_url,
         "is_followup": q.is_followup,
         "parent_question_id": q.parent_question_id,
+        "panelist": q.panelist,
+        "panelist_title": panel.title_of(q.panelist),
         "is_coding": q.is_coding,
         "code_example": q.code_example,
         "order_index": q.order_index,
@@ -137,13 +149,17 @@ def _interview_out(row: Interview, include_questions: bool = False) -> dict:
         "started_at": row.started_at.isoformat() if row.started_at else None,
         "completed_at": row.completed_at.isoformat() if row.completed_at else None,
         "question_count": len([q for q in row.questions if not q.is_followup]),
+        "planned_questions": planned_count(row),
+        "interview_format": row.interview_format,
+        "panel": panel.describe(row.role) if panel.is_panel(row) and row.role else [],
         "answered_count": answered,
         "syllabus_id": row.syllabus_id,
         "resume_id": row.resume_id,
         "questions_status": row.questions_status,
     }
     if include_questions:
-        data["questions"] = [_question_out(q) for q in sorted(row.questions, key=lambda q: (q.order_index, q.is_followup))]
+        depth = {q.id: panel.depth(q, row.questions) for q in row.questions}
+        data["questions"] = [_question_out(q) for q in sorted(row.questions, key=lambda q: (q.order_index, depth[q.id]))]
     if row.assessment:
         data["overall_score"] = row.assessment.overall_score
         data["report_id"] = row.assessment.report.id if row.assessment.report else None
@@ -151,6 +167,16 @@ def _interview_out(row: Interview, include_questions: bool = False) -> dict:
         data["overall_score"] = None
         data["report_id"] = None
     return data
+
+
+def _exchange(question: Question, questions: list[Question]) -> list[tuple[str, str]]:
+    """The earlier (question, answer) pairs on the same main question, oldest first."""
+    by_id = {q.id: q for q in questions}
+    chain, current = [], by_id.get(question.parent_question_id or "")
+    while current is not None and len(chain) < 10:
+        chain.append((current.question_text, current.response.answer_text if current.response else ""))
+        current = by_id.get(current.parent_question_id or "")
+    return list(reversed(chain))
 
 
 def _display_status(row: Interview) -> str:
@@ -233,6 +259,8 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
         raise HTTPException(400, "Unknown question source")
     if body.coding_language not in {"JavaScript", "Python", "Java", "C++"}:
         raise HTTPException(400, "Unknown coding language")
+    if body.interview_format not in {"single", "panel"}:
+        raise HTTPException(400, "Unknown interview format")
     if len(body.selected_topics) > 24 or any(len(t) > 150 for t in body.selected_topics):
         raise HTTPException(400, "Choose up to 24 topics")
     scheduled_at = body.scheduled_at
@@ -282,7 +310,9 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
         job_role_id=role.id,
         syllabus_id=syllabus.id if syllabus else None,
         resume_id=resume.id if resume else None,
-        interview_type=body.interview_type,
+        # A panel covers every category; its members' own categories go on their questions.
+        interview_type=("Government" if role.category == "government" else "Mixed") if body.interview_format == "panel" else body.interview_type,
+        interview_format=body.interview_format,
         difficulty=body.difficulty,
         duration_minutes=body.duration_minutes,
         answer_mode=body.answer_mode,
@@ -304,7 +334,8 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
         if questions:
             interview.questions_status = "writing"
     if not questions:
-        questions = build_questions(interview, role, resume, syllabus, sources)
+        questions = (build_panel(interview, role, resume, syllabus, sources) if body.interview_format == "panel"
+                     else build_questions(interview, role, resume, syllabus, sources))
     if not questions:
         raise HTTPException(503, "Questions could not be generated. Try again.")
     progress.step("Saving your interview")
@@ -451,26 +482,34 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
         db.add(SpeechAnalysis(response_id=response.id, **stats))
     follow = None
     existing_follow = [q for q in row.questions if q.parent_question_id == question.id]
-    if not question.is_followup and not existing_follow:
+    follow_text = None
+    if panel.is_panel(row):
+        # A panel member can press an answer twice; about one cross-question per main question in all.
+        depth = panel.depth(question, row.questions)
+        pressed = sum(1 for q in row.questions if q.is_followup)
+        if not existing_follow and depth < panel.CROSS_DEPTH and pressed < planned_count(row):
+            follow_text = cross_question(question, text, _exchange(question, row.questions), row, row.role, depth)
+    elif not question.is_followup and not existing_follow:
         follow_text = follow_up(question, text, row.interview_type)
-        if follow_text:
-            follow_q = Question(
-                interview_id=row.id,
-                question_text=follow_text,
-                category=question.category,
-                difficulty=question.difficulty,
-                topic=question.topic,
-                reference_points=question.reference_points,
-                source_title=question.source_title,
-                source_url=question.source_url,
-                source_excerpt=question.source_excerpt,
-                is_followup=True,
-                parent_question_id=question.id,
-                order_index=question.order_index,
-            )
-            db.add(follow_q)
-            db.flush()
-            follow = _question_out(follow_q)
+    if follow_text:
+        follow_q = Question(
+            interview_id=row.id,
+            question_text=follow_text,
+            category=question.category,
+            difficulty=question.difficulty,
+            topic=question.topic,
+            reference_points=question.reference_points,
+            source_title=question.source_title,
+            source_url=question.source_url,
+            source_excerpt=question.source_excerpt,
+            is_followup=True,
+            parent_question_id=question.id,
+            order_index=question.order_index,
+            panelist=question.panelist,
+        )
+        db.add(follow_q)
+        db.flush()
+        follow = _question_out(follow_q)
     db.commit()
     reports.prescore(question, row.interview_type)  # scored while the candidate answers the next question
     return {"response_id": response.id, "follow_up": follow}

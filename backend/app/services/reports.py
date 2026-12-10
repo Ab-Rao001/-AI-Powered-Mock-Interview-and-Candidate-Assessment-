@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import AnswerScore, Interview, InterviewResponse, Notification, Question, Report
+from app.services import panel
 from app.services.assessment import RUBRIC, TIPS, answer_average, band, build_assessment, method_summary, score_answer
 from app.services.llm import complete_json, last_model, llm_available
 from app.services.reports_pdf import write_report_pdf
@@ -164,7 +165,7 @@ def complete(db: Session, interview: Interview) -> Report:
 
     by_response = {s.response_id: s for s in scores}
     answers, topic_scores = [], {}
-    for question in sorted(interview.questions, key=lambda q: (q.order_index, q.is_followup)):
+    for question in sorted(interview.questions, key=lambda q: (q.order_index, panel.depth(q, interview.questions))):
         score = by_response.get(question.response.id) if question.response else None
         if not score:
             continue
@@ -179,6 +180,7 @@ def complete(db: Session, interview: Interview) -> Report:
             "source_title": question.source_title,
             "source_url": question.source_url,
             "is_followup": question.is_followup,
+            "panelist_title": panel.title_of(question.panelist),
             "average": average,
             "previous": _previous_attempt(db, question),
             "scores": {name: getattr(score, field) for name, (field, _) in RUBRIC.items()},

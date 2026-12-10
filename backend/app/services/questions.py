@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.database import SessionLocal
 from app.models import Interview, JobRole, Question, ResearchSource, Resume, Syllabus
-from app.services import progress, question_bank
+from app.services import panel, progress, question_bank
 from app.services.documents import loads
 from app.ml import models as ml
 from app.services.llm import complete_json, local_busy
@@ -43,6 +43,13 @@ def question_count(duration: int) -> int:
     return 7
 
 
+def planned_count(interview: Interview) -> int:
+    """Main questions planned for an interview: a panel asks many more (panel.QUESTIONS)."""
+    if panel.is_panel(interview):
+        return panel.question_count(interview.duration_minutes)
+    return question_count(interview.duration_minutes)
+
+
 def _category_ok(item_category: str, interview_type: str) -> bool:
     if interview_type == "Mixed":
         return True
@@ -53,8 +60,9 @@ def _category_ok(item_category: str, interview_type: str) -> bool:
     return item_category == interview_type
 
 
-def _from_bank(role: JobRole, interview: Interview, limit: int) -> list[dict]:
-    """Bank questions for the role, preferring the requested category and the closest difficulty."""
+def _from_bank(role: JobRole, interview: Interview, limit: int, categories: tuple[str, ...] | None = None) -> list[dict]:
+    """Bank questions for the role, preferring the requested category (``categories``: a panel member's) and the
+    closest difficulty."""
     wanted = DIFFICULTY_RANK.get(interview.difficulty, 2)
     for_role = [item for item in question_bank.items() if "*" in item["roles"] or role.role_name in item["roles"]]
     # Semantic relevance to the role and chosen topics (embedding model); 0 when unavailable.
@@ -64,7 +72,7 @@ def _from_bank(role: JobRole, interview: Interview, limit: int) -> list[dict]:
     ranked = sorted(
         for_role,
         key=lambda item: (
-            not _category_ok(item["category"], interview.interview_type),
+            (item["category"] not in categories) if categories else not _category_ok(item["category"], interview.interview_type),
             abs(DIFFICULTY_RANK.get(item["difficulty"], 2) - wanted),
             -round(relevance[id(item)], 2),
             "*" in item["roles"],
@@ -196,8 +204,10 @@ QUESTION_SCHEMA = {
 
 
 def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllabus: Syllabus | None,
-              sources: list[ResearchSource], excerpts: list[dict], count: int, news: int = 0) -> list[dict] | None:
-    """``news``: how many of the questions must each come from a different dated news report among ``sources``."""
+              sources: list[ResearchSource], excerpts: list[dict], count: int, news: int = 0,
+              panelist: panel.Member | None = None, asked: list[str] | None = None) -> list[dict] | None:
+    """``news``: how many of the questions must each come from a different dated news report among ``sources``.
+    ``panelist``: the panel member who asks them, in their voice. ``asked``: questions already in the interview."""
     source_map = {f"S{i + 1}": s for i, s in enumerate(sources[:6])}
     excerpt_map = {f"M{i + 1}": e for i, e in enumerate(excerpts)}
     research = "\n".join(
@@ -223,9 +233,17 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
                   "report, then ask about its background, why it matters for Pakistan, or what the candidate would recommend. "
                   "Cite that report, set its topic to \"Current affairs\", and make its key points the reported facts a strong "
                   "answer mentions plus the analysis it should give.")
+    if panelist:
+        intro = (f"You write the English questions that one member of {panel.board(role)} asks in a mock panel interview for "
+                 f"candidates in Pakistan. You are the panel's {panelist.title}, and you ask about {panelist.focus}. "
+                 f"Your style: {panelist.style} Mix quick-fire questions that need a one- or two-sentence answer (a fact, a "
+                 "definition, a name, a figure) with deeper ones that need analysis, a view defended with reasons, or a "
+                 "decision in a realistic case. ")
+    else:
+        intro = "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
+    already = "\n".join(f"- {q}" for q in (asked or [])[-12:])
     payload = complete_json(
-        "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
-        "Use only the provided context for any facts; never state a current event, figure, or date that is not in the context. "
+        intro + "Use only the provided context for any facts; never state a current event, figure, or date that is not in the context. "
         "Curated background is not current news. Questions must be distinct, relevant to the role, and one question each (no multi-part lists). "
         f"{rules} "
         "Return JSON {\"questions\": [{\"question\": string, \"topic\": string, \"difficulty\": \"Easy\"|\"Medium\"|\"Hard\", "
@@ -233,7 +251,10 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         "\"cites\": [labels such as \"S1\" or \"M2\"]}]}.",
         f"Role: {role.role_name} ({role.category})\nRole requirements: {role.requirements}\n"
         f"Interview category: {interview.interview_type}\nTarget difficulty: {interview.difficulty} (mostly at this level)\n"
-        f"Number of questions: {count}\n\nResearch sources:\n{research}\n\nStudy material excerpts:\n{material}\n\n"
+        + (f"Panel member: {panelist.title}\n" if panelist else "")
+        + f"Number of questions: {count}\n"
+        + (f"\nAlready asked in this interview (do not repeat or rephrase these):\n{already}\n" if already else "")
+        + f"\nResearch sources:\n{research}\n\nStudy material excerpts:\n{material}\n\n"
         f"Relevant CV sections (ask about the candidate's real experience only):\n{cv or '(none)'}", task="government_questions" if interview.interview_type in GOVERNMENT_CATEGORIES else "questions",
         schema=QUESTION_SCHEMA,
         personal=bool(cv) or bool(excerpts),  # the candidate's CV or uploaded study material is in the prompt
@@ -264,7 +285,8 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         cleaned.append({
             "question": text,
             "topic": str(item.get("topic") or (cited_excerpts[0]["topic"] if cited_excerpts else interview.interview_type))[:150],
-            "category": "Current Affairs" if report is not None else "Syllabus" if cited_excerpts and not cited_sources else interview.interview_type,
+            "category": "Current Affairs" if report is not None else "Syllabus" if cited_excerpts and not cited_sources
+                        else panelist.category if panelist else interview.interview_type,
             "difficulty": DIFFICULTY_FROM_LABEL.get(str(item.get("difficulty") or "").lower(), interview.difficulty),
             "points": "; ".join(ml.key_points(str(item.get("key_points") or "")))[:1000],  # one stored format: "a; b; c"
             "source_title": source_title[:255],
@@ -305,7 +327,7 @@ def _distinct(items: list[dict], count: int, exclude: list[str]) -> list[dict]:
     return unique
 
 
-def _rows(interview: Interview, items: list[dict], start_index: int) -> list[Question]:
+def _rows(interview: Interview, items: list[dict], start_index: int, panelist: str = "") -> list[Question]:
     return [
         Question(
             interview_id=interview.id,
@@ -320,6 +342,7 @@ def _rows(interview: Interview, items: list[dict], start_index: int) -> list[Que
             is_coding=bool(item.get("coding")),
             code_example=item.get("example") or "",
             order_index=start_index + offset,
+            panelist=panelist,
         )
         for offset, item in enumerate(items)
     ]
@@ -338,19 +361,22 @@ def _with_news(items: list[dict], news: list[dict], count: int) -> list[dict]:
 
 def build_questions(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None,
                     sources: list[ResearchSource], *, count: int | None = None, exclude: list[str] | None = None,
-                    start_index: int = 0, used_urls: set[str] | frozenset = frozenset()) -> list[Question]:
+                    start_index: int = 0, used_urls: set[str] | frozenset = frozenset(),
+                    panelist: panel.Member | None = None, news: int | None = None) -> list[Question]:
     """All of an interview's questions, or (``count``/``exclude``/``start_index``) the rest of them.
 
     ``used_urls``: sources the interview's existing questions came from; their reports are not asked about again.
+    ``panelist``/``news``: one panel member's block, with that many questions from today's news.
     """
-    total = question_count(interview.duration_minutes)
+    total = planned_count(interview)
     count = count or total
     exclude = exclude or []
     source = interview.question_source
     reports = [s for s in sources if is_news(s)]
     fresh_reports = [s for s in reports if s.source_url not in used_urls]
-    news = min(news_quota(interview, role, total) - sum(1 for s in reports if s.source_url in used_urls), len(fresh_reports), count)
-    news = max(news, 0)
+    if news is None:
+        news = news_quota(interview, role, total) - sum(1 for s in reports if s.source_url in used_urls)
+    news = max(min(news, len(fresh_reports), count), 0)
     sources = [s for s in sources if not is_news(s) or s.source_url not in used_urls]
     use_material = source in {"syllabus", "mixed"}
     if use_material and syllabus:
@@ -359,7 +385,8 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
     items: list[dict] = []
     if source != "bank":
         progress.step("Writing questions for you")
-        items = _from_llm(role, interview, resume, syllabus, sources if source != "syllabus" else [], excerpts, count, news) or []
+        items = _from_llm(role, interview, resume, syllabus, sources if source != "syllabus" else [], excerpts, count, news,
+                          panelist=panelist, asked=exclude) or []
     written: list[dict] = []
     if news:
         written = [i for i in items if i.get("news")][:news]
@@ -374,7 +401,7 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
         items += _from_syllabus(syllabus, uncovered, interview.difficulty, count if source == "syllabus" else 3)
     if len(items) + len(written) < count and source != "syllabus":
         progress.step("Adding questions from the curated bank")
-        items += _from_bank(role, interview, count + len(exclude))
+        items += _from_bank(role, interview, count + len(exclude), panelist.bank if panelist else None)
     progress.step("Removing near-duplicate questions")
     progress.note_model("sentence embeddings" if ml.status().get("embedding_model") else "")
     unique = _distinct(_with_news(items, written, count), count, exclude)
@@ -384,7 +411,7 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
                 unique.append(item)
             if len(unique) >= 3:
                 break
-    return _rows(interview, unique, start_index)
+    return _rows(interview, unique, start_index, panelist.key if panelist else "")
 
 
 STARTER_QUESTIONS = 2  # ready at once; the candidate answers them while the model writes the rest
@@ -393,16 +420,68 @@ STARTER_QUESTIONS = 2  # ready at once; the candidate answers them while the mod
 def starter_questions(interview: Interview, role: JobRole, syllabus: Syllabus | None,
                       sources: list[ResearchSource] | None = None) -> list[Question]:
     """The first questions, without a model call: from the study material for syllabus interviews, else the bank,
-    with today's news as the second question when the interview asks about current affairs."""
+    with today's news as the second question when the interview asks about current affairs. A panel starts with the
+    chair's opening question and one more of theirs from the bank."""
+    if panel.is_panel(interview):
+        chair = panel.members(role)[0]
+        items = [panel.opening(role)] + _from_bank(role, interview, 2, chair.bank)
+        return _rows(interview, _distinct(items, STARTER_QUESTIONS, []), 0, chair.key)
     if interview.question_source == "syllabus":
         excerpts = _syllabus_excerpts(syllabus, loads(interview.selected_topics, []), STARTER_QUESTIONS)
         items = _from_syllabus(syllabus, excerpts, interview.difficulty, STARTER_QUESTIONS)
     else:
         items = _from_bank(role, interview, STARTER_QUESTIONS)
         reports = [s for s in sources or [] if is_news(s)]
-        if reports and news_quota(interview, role, question_count(interview.duration_minutes)):
+        if reports and news_quota(interview, role, planned_count(interview)):
             items = items[:1] + [_news_question(reports[0], interview.difficulty)] + items[1:]
     return _rows(interview, _distinct(items, STARTER_QUESTIONS, []), 0)
+
+
+def panel_chunks(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None,
+                 sources: list[ResearchSource], existing: list[Question]):
+    """A panel's remaining main questions, member by member in the panel's order, as lists of up to ``panel.CHUNK``
+    rows: each list can be saved as soon as it is written, so the candidate never waits for the whole panel.
+    The chair's opening question comes first and the closing question last."""
+    asked = [q for q in existing if not q.is_followup]
+    chair = panel.members(role)[0]
+
+    def next_index() -> int:
+        return max((q.order_index for q in asked), default=-1) + 1
+
+    if not any(q.topic == panel.OPENING_TOPIC for q in asked):
+        rows = _rows(interview, [panel.opening(role)], next_index(), chair.key)
+        yield rows
+        asked += rows
+    for member, count in panel.plan(role, planned_count(interview)):
+        wanted = count - sum(1 for q in asked if q.panelist == member.key) - (1 if member is chair else 0)  # the closing
+        news_left = panel.news_count(role, interview.question_source, count) if member.news else 0
+        news_left -= sum(1 for q in asked if q.panelist == member.key and q.category == "Current Affairs")
+        member_sources = sources if member.news else [s for s in sources if not is_news(s)]
+        while wanted > 0:
+            n = min(wanted, panel.CHUNK)
+            rows = build_questions(interview, role, resume, syllabus, member_sources, count=n,
+                                   exclude=[q.question_text for q in asked], start_index=next_index(),
+                                   used_urls={q.source_url for q in asked if q.source_url}, panelist=member,
+                                   news=min(max(news_left, 0), max(1, n // 2)))[:n]
+            if not rows:
+                break
+            yield rows
+            asked += rows
+            news_left -= sum(1 for r in rows if r.category == "Current Affairs")
+            wanted -= len(rows)
+            if len(rows) < n:
+                break  # nothing more to add for this member (no model, and the bank has run out)
+    if not any(q.topic == panel.CLOSING_TOPIC for q in asked):
+        yield _rows(interview, [panel.closing(role)], next_index(), chair.key)
+
+
+def build_panel(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None,
+                sources: list[ResearchSource]) -> list[Question]:
+    """A whole panel at once (no background writing: without a model, or for the question bank)."""
+    rows: list[Question] = []
+    for chunk in panel_chunks(interview, role, resume, syllabus, sources, []):
+        rows += chunk
+    return rows
 
 
 _writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="questions")
@@ -421,9 +500,12 @@ def write_rest(interview_id: str) -> None:
         interview = db.get(Interview, interview_id)
         if not interview or interview.questions_status != "writing":
             return
+        if panel.is_panel(interview):
+            _write_panel(db, interview)
+            return
         try:
             existing = [q for q in interview.questions if not q.is_followup]
-            wanted = question_count(interview.duration_minutes) - len(existing)
+            wanted = planned_count(interview) - len(existing)
             rows: list[Question] = []
             if wanted > 0:
                 syllabus = db.get(Syllabus, interview.syllabus_id) if interview.syllabus_id else None
@@ -451,6 +533,33 @@ def write_rest(interview_id: str) -> None:
         db.rollback()
     finally:
         db.close()
+
+
+def _write_panel(db, interview: Interview) -> None:
+    """Write a panel's remaining questions block by block, saving each block as it is ready."""
+    interview_id = interview.id
+    try:
+        syllabus = db.get(Syllabus, interview.syllabus_id) if interview.syllabus_id else None
+        resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
+        sources = [] if interview.question_source == "syllabus" else (
+            db.query(ResearchSource)
+            .filter(ResearchSource.job_role_id == interview.job_role_id, ResearchSource.user_id == interview.user_id)
+            .all()
+        )
+        for rows in panel_chunks(interview, interview.role, resume, syllabus, sources, list(interview.questions)):
+            db.refresh(interview)  # the candidate may have finished or cancelled while the model was writing
+            if interview.questions_status != "writing" or interview.status in {"completed", "cancelled"}:
+                break
+            for row in rows:
+                db.add(row)
+            db.commit()
+    except Exception:
+        log.exception("Writing the panel's questions failed for interview %s", interview_id)
+        db.rollback()
+    interview = db.get(Interview, interview_id)
+    if interview is not None:
+        interview.questions_status = "ready"
+        db.commit()
 
 
 def resume_unfinished() -> None:
@@ -514,6 +623,46 @@ def follow_up(question: Question, answer: str, category: str) -> str | None:
         text = str(payload.get("follow_up") or "").strip()
         return text[:400] if len(text) > 8 else None  # the model decided; respect a null
     return _template_follow_up(words, category, answer)
+
+
+def cross_question(question: Question, answer: str, chain: list[tuple[str, str]], interview: Interview, role: JobRole,
+                   depth: int) -> str | None:
+    """A panel member's cross-question on the answer just given, or None when they would move on.
+
+    ``chain``: the earlier (question, answer) pairs on the same main question, oldest first; ``depth``: 0 for an
+    answer to a main question, 1 for an answer to the first cross-question. The member presses on a vague or wrong
+    claim, a contradiction with something said earlier, a missing fact or example, or challenges the candidate's view.
+    Without a model (or while the local model is busy) a main question gets the ordinary follow-up and a
+    cross-question gets none.
+    """
+    category = question.category or interview.interview_type
+    member = panel.member(role, question.panelist)
+    if member is None or local_busy("follow_up"):
+        return follow_up(question, answer, category) if depth == 0 else None
+    exchange = "\n".join(f"Panel: {q}\nCandidate: {a[:1200]}" for q, a in chain)
+    facts = f"Reported facts (current, from the news report the question came from): {question.source_excerpt[:800]}\n" \
+        if question.source_excerpt else ""
+    payload = complete_json(
+        f"You are the {member.title} on {panel.board(role)}, interviewing a candidate for the post of {role.role_name}. "
+        f"You ask about {member.focus}. Read the exchange and ask ONE short cross-question that a sharp panel member would "
+        "ask next: press on a vague, weak or wrong claim, point out a contradiction with something the candidate said "
+        "earlier, ask for the specific fact, figure, law or example they left out, or challenge their view with the "
+        "strongest counter-argument. Refer to what the candidate actually said, in one or two sentences. Do not repeat a "
+        "question already asked and do not give the answer. If the latest answer was complete, specific and correct and "
+        "a real panel member would move on, return null. Return JSON {\"follow_up\": string or null}.",
+        f"Main question: {chain[0][0] if chain else question.question_text}\n"
+        f"Key points a strong answer covers: {question.reference_points or '(not given)'}\n{facts}"
+        f"Exchange so far:\n{exchange + chr(10) if exchange else ''}Panel: {question.question_text}\n"
+        f"Candidate (latest answer): {answer[:2000]}",
+        task="follow_up", schema=FOLLOW_UP_SCHEMA,
+    )
+    if payload is None:  # no model answered
+        return follow_up(question, answer, category) if depth == 0 else None
+    text = re.sub(r"\s+", " ", str(payload.get("follow_up") or "")).strip()
+    asked = [q for q, _ in chain] + [question.question_text]
+    if len(text) <= 8 or any(_jaccard(text, q) > 0.7 for q in asked):
+        return None
+    return text[:400]
 
 
 def _template_follow_up(words: list[str], category: str, answer: str) -> str | None:

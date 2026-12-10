@@ -204,6 +204,8 @@ class Interview(Base):
     selected_topics: Mapped[str] = mapped_column(Text, default="[]")
     # "writing" while the AI writes the remaining questions in the background (the first ones are ready at once).
     questions_status: Mapped[str] = mapped_column(String(20), default="ready", server_default="ready")
+    # "single": one interviewer; "panel": several members taking turns, with cross-questions (services/panel.py).
+    interview_format: Mapped[str] = mapped_column(String(20), default="single", server_default="single")
 
     user: Mapped["User"] = relationship(back_populates="interviews")
     role: Mapped["JobRole"] = relationship()
@@ -232,6 +234,8 @@ class Question(Base):
     code_example: Mapped[str] = mapped_column(Text, default="")
     order_index: Mapped[int] = mapped_column(Integer, default=0)
     asked: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The panel member who asks it (services/panel.py keys, e.g. "chair"); empty outside a panel interview.
+    panelist: Mapped[str] = mapped_column(String(30), default="", server_default="")
 
     interview: Mapped["Interview"] = relationship(back_populates="questions")
     response: Mapped["InterviewResponse | None"] = relationship(back_populates="question", uselist=False, cascade="all, delete-orphan")

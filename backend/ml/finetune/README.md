@@ -20,6 +20,9 @@ Qwen3-8B was the first choice, but on this project's target hardware (no NVIDIA 
 2. Runtime > Change runtime type > **T4 GPU**, then **Runtime > Run all**. Allow Google Drive access.
 3. Wait about 3-4 hours. Progress is saved to `MyDrive/interviewai_finetune`; if Colab disconnects,
    run all cells again and it continues. `QUICK_TEST = True` checks the whole setup in ~30 minutes first.
+   When the app's prompts have changed since the last run in that folder (the notebook keeps a fingerprint of the
+   code that writes them), the old `data/` and `out/` are moved to `interviewai_finetune/previous/<date>/` and the
+   whole pipeline runs again; delete that folder yourself to free Drive space.
 4. Download `interviewai-qwen3-4b.Q4_K_M.gguf` (about 2.5 GB) from that Drive folder.
 5. On your PC, with Ollama running, from `backend/`:
    `..\.venv\Scripts\python.exe ml\finetune\install_ollama_model.py <path-to-gguf>`

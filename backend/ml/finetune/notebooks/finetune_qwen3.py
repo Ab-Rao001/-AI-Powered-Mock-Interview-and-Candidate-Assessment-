@@ -15,11 +15,15 @@
 # Everything is saved to Google Drive (`MyDrive/interviewai_finetune`). If Colab disconnects, run all
 # cells again: finished stages are skipped and unfinished ones resume.
 #
-# **Current-affairs update** (`UPDATE = True`, about 2 hours): when this Drive folder already holds a finished
-# fine-tune, only the new current-affairs data is drafted and trained, continuing from that model with a replay of
-# its old data. The model learns the skill (questions from the dated reports it is given, answers judged against
-# the reported facts), not the news itself: the app reads fresh news at run time. Without a previous fine-tune
-# the full pipeline runs, and it includes the current-affairs data.
+# **When the app's prompts change** (new tasks, roles or panel interviews), the training data in this Drive folder is
+# out of date: the notebook notices (a fingerprint of the code that writes the prompts), moves the previous run's
+# `data/` and `out/` to `interviewai_finetune/previous/<date>/` (nothing is deleted; remove that folder yourself
+# to free Drive space) and runs the whole pipeline again.
+#
+# **Current-affairs update** (`UPDATE = True`, about 2 hours): only for a fine-tune made before the current-affairs
+# data existed. The new current-affairs data is drafted and trained, continuing from that model with a replay of its
+# old data. The model learns the skill (questions from the dated reports it is given, answers judged against the
+# reported facts), not the news itself: the app reads fresh news at run time.
 #
 # **On Kaggle** (when Colab gives no GPU): *Settings > Accelerator > GPU T4 x2* and *Internet on* (both need a
 # phone-verified account). Running cells in the editor makes a **quick test** (about an hour); **Save Version > Save &
@@ -36,13 +40,16 @@ BRANCH = "main"
 TEACHER = "Qwen/Qwen3-14B-AWQ"     # "Qwen/Qwen3-8B-AWQ" is about twice as fast, slightly weaker
 QUICK_TEST = None                  # True: 40 teacher drafts and a short evaluation, to check the setup first;
                                    # None: a quick test only in Kaggle's editor, the full run everywhere else
-UPDATE = True                      # True: add current-affairs training to the fine-tune already in this Drive folder
+UPDATE = False                     # True: only add current-affairs training to an older fine-tune in this Drive folder
 
 # %%
+import glob
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import time
 
 IN_COLAB = "google.colab" in sys.modules
 KAGGLE_RUN = os.environ.get("KAGGLE_KERNEL_RUN_TYPE", "")  # "Interactive" in Kaggle's editor, "Batch" under Save & Run All
@@ -101,6 +108,32 @@ print("GPU:", subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--
 for place in sorted({WORK, "/tmp"}):
     print(f"Free disk at {place}: {shutil.disk_usage(place).free / 1e9:.0f} GB")
 print("Run:", "QUICK TEST (40 drafts, short evaluation)" if QUICK_TEST else "full")
+DATA_DIR = os.path.join(FT, "data")
+STAMP_FILE = os.path.join(DATA_DIR, "prompt_sources.sha256")
+
+
+def prompt_sources_stamp() -> str:
+    """Fingerprint of the code that writes the training prompts (the dataset builder and the app's services and data)."""
+    digest = hashlib.sha256()
+    files = [os.path.join(FT, "build_datasets.py")] + sorted(glob.glob(os.path.join(BACKEND, "app", "services", "*.py"))) \
+        + sorted(glob.glob(os.path.join(BACKEND, "app", "data", "*.py")))
+    for path in files:
+        digest.update(os.path.relpath(path, BACKEND).encode())
+        with open(path, "rb") as handle:
+            digest.update(handle.read())
+    return digest.hexdigest()
+
+
+STAMP = prompt_sources_stamp()
+built_with = open(STAMP_FILE).read().strip() if os.path.exists(STAMP_FILE) else None
+if not UPDATE and os.path.exists(os.path.join(DATA_DIR, "teacher_requests.jsonl")) and built_with != STAMP:
+    # Old prompts and teacher drafts would be reused by id for different requests: start again, keeping the old run.
+    archive = os.path.join(WORK, "previous", time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(archive, exist_ok=True)
+    for name in ("data", "out"):
+        if os.path.isdir(os.path.join(FT, name)):
+            shutil.move(os.path.join(FT, name), os.path.join(archive, name))
+    print("The app's prompts changed since the last run: the previous data and model were moved to", archive)
 PREVIOUS = os.path.join(FT, "out", "lora_adapter", "adapter_model.safetensors")
 MODE = "update" if UPDATE and os.path.exists(PREVIOUS) and os.path.exists(os.path.join(FT, "data", "train.jsonl")) else "full"
 print("Mode:", MODE, "(continuing from the previous fine-tune)" if MODE == "update" else "(the whole pipeline)")
@@ -138,6 +171,8 @@ if MODE == "update":
 elif not os.path.exists(os.path.join(data, "teacher_requests.jsonl")):
     run(APP, "ml/fetch_data.py")
     run(APP, "ml/finetune/build_datasets.py", "requests")
+    with open(STAMP_FILE, "w") as handle:
+        handle.write(STAMP)
 else:
     print("Training prompts already built.")
 

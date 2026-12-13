@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import JobRole, User
+from app.services import presence
 from app.security import create_access_token, hash_password, verify_password
 
 EXPERIENCE_LEVELS = {"Student", "Fresh graduate", "Entry level", "Experienced"}
@@ -99,6 +100,8 @@ def export_data(user: User = Depends(get_current_user), db: Session = Depends(ge
                            "pace": r.speech.pace_feedback, "clarity": r.speech.clarity_feedback,
                            "volume_db": r.speech.volume_db, "pitch_variation_semitones": r.speech.pitch_variation,
                            "voice": r.speech.voice_feedback} if r.speech else None,
+                "camera_coaching": {**{f: getattr(r.presence, f) for f in presence.FIELDS}, "seconds_watched": r.presence.seconds,
+                                    "feedback": r.presence.feedback} if r.presence else None,
             }
         return out
 

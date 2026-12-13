@@ -255,6 +255,7 @@ class InterviewResponse(Base):
 
     question: Mapped["Question"] = relationship(back_populates="response")
     speech: Mapped["SpeechAnalysis | None"] = relationship(back_populates="response", uselist=False, cascade="all, delete-orphan")
+    presence: Mapped["PresenceAnalysis | None"] = relationship(back_populates="response", uselist=False, cascade="all, delete-orphan")
     scores: Mapped[list["AnswerScore"]] = relationship(back_populates="response", cascade="all, delete-orphan")
 
 
@@ -277,6 +278,30 @@ class SpeechAnalysis(Base):
     voice_feedback: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     response: Mapped["InterviewResponse"] = relationship(back_populates="speech")
+
+
+class PresenceAnalysis(Base):
+    """Camera coaching for one answer, measured in the candidate's browser (frontend/src/lib/presence.js): shares of
+    the answer's time, so 0-1, except head movement (degrees per second) and face touches (a count). No video is
+    stored or sent; only these numbers. Expressions describe the face; no emotion is inferred from them."""
+    __tablename__ = "presence_analyses"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    response_id: Mapped[str] = mapped_column(String(36), ForeignKey("interview_responses.id", ondelete="CASCADE"), unique=True)
+    seconds: Mapped[float] = mapped_column(Float, default=0)
+    face_visible: Mapped[float | None] = mapped_column(Float, nullable=True)
+    other_person: Mapped[float | None] = mapped_column(Float, nullable=True)
+    eye_contact: Mapped[float | None] = mapped_column(Float, nullable=True)
+    looking_down: Mapped[float | None] = mapped_column(Float, nullable=True)
+    head_movement: Mapped[float | None] = mapped_column(Float, nullable=True)
+    upright: Mapped[float | None] = mapped_column(Float, nullable=True)
+    gesturing: Mapped[float | None] = mapped_column(Float, nullable=True)
+    face_touches: Mapped[int] = mapped_column(Integer, default=0)
+    smiling: Mapped[float | None] = mapped_column(Float, nullable=True)
+    brow_tension: Mapped[float | None] = mapped_column(Float, nullable=True)
+    feedback: Mapped[str] = mapped_column(Text, default="")
+
+    response: Mapped["InterviewResponse"] = relationship(back_populates="presence")
 
 
 class DeliverySample(Base):

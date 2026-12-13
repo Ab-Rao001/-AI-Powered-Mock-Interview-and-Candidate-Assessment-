@@ -19,22 +19,7 @@ const SOFT_MAX_PIECE = 12          // after this, end the piece at the first sho
 const HARD_MAX_PIECE = 25          // and never let a piece run longer
 const MIN_PAUSE = 0.6              // gaps shorter than this are not pauses
 
-const WORKLET = `
-class Tap extends AudioWorkletProcessor {
-  constructor() { super(); this.buffer = new Float32Array(${FRAME}); this.filled = 0 }
-  process(inputs) {
-    const channel = inputs[0] && inputs[0][0]
-    if (channel) {
-      for (let i = 0; i < channel.length; i++) {
-        this.buffer[this.filled++] = channel[i]
-        if (this.filled === ${FRAME}) { this.port.postMessage(this.buffer.slice(0)); this.filled = 0 }
-      }
-    }
-    return true
-  }
-}
-registerProcessor('interviewai-tap', Tap)
-`
+const WORKLET_URL = '/audio-tap-worklet.js'  // public/: frames of FRAME samples
 
 export const liveRecordingSupported = () =>
   Boolean(navigator.mediaDevices?.getUserMedia && window.AudioContext && window.AudioWorkletNode)
@@ -105,8 +90,7 @@ export class LiveRecorder {
     })
     this.context = new AudioContext()
     if (this.context.state === 'suspended') await this.context.resume().catch(() => {})  // opened outside a click
-    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }))
-    try { await this.context.audioWorklet.addModule(url) } finally { URL.revokeObjectURL(url) }
+    await this.context.audioWorklet.addModule(WORKLET_URL)
     this.rate = this.context.sampleRate
     this.frameSeconds = FRAME / this.rate
     this.source = this.context.createMediaStreamSource(this.stream)

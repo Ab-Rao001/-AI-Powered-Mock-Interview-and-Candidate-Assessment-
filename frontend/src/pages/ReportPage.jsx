@@ -36,6 +36,7 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
     {content.topics?.length > 0 && <section className="panel"><div className="panel-heading"><div><h2>Topics covered</h2><p>Average answer score for each topic in this session.</p></div></div>
       {content.topics.map(t => <div className="focus-row" key={t.topic}><div className="focus-label"><span>{t.topic}</span><b>{t.score}%</b></div><div className="meter"><i style={{ width: `${t.score}%` }}/></div></div>)}
     </section>}
+    {content.presence && <PresenceSection presence={content.presence}/>}
     <section className="panel answer-review"><div className="panel-heading"><div><h2>Answer review</h2><p>Each question, your response, and feedback on it.</p></div></div>
       {(content.answers || []).map((a, i) => <details key={`${a.question}-${i}`}>
         <summary>{a.panelist_title && <span className="chip panel-chip">{a.panelist_title}</span>} {a.is_followup ? (a.panelist_title ? 'Cross-question: ' : 'Follow-up: ') : ''}{a.question}<span>{a.average != null ? ` · ${a.average}%` : a.relevance != null ? ` · ${a.relevance}% relevance` : ''}</span></summary>
@@ -47,6 +48,7 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
         {a.low_confidence && <p className="muted">The voice transcript had low confidence, so this score may not reflect what you said.</p>}
         {a.speech && <p><b>Speech notes:</b> {a.speech.pace_feedback} {a.speech.clarity_feedback} {a.speech.filler_word_observations} {a.speech.pause_observations && !a.speech.pause_observations.startsWith('Pause timing needs') ? a.speech.pause_observations : ''}</p>}
         {a.speech?.voice_feedback && <p><b>Voice:</b> {a.speech.voice_feedback}</p>}
+        {a.presence?.length > 0 && <p><b>On camera:</b> {a.presence.join(' ')}</p>}
         {a.question_id && !a.is_followup && a.average != null && a.average < 70 && onRetry && <p><button className="button secondary small-button" disabled={busy} onClick={() => onRetry(a.question_id)}>↻ Practise this question again</button></p>}
         {a.source_url ? <p><b>Reference:</b> <a href={a.source_url} target="_blank" rel="noreferrer noopener">{a.source_title || 'View source'} ↗</a></p> : a.source_title && <p><b>Based on:</b> {a.source_title}</p>}
       </details>)}
@@ -54,4 +56,22 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
     {content.rubric?.length > 0 && <section className="panel"><div className="panel-heading"><div><h2>How answers are assessed</h2><p>Each answer is scored 0–100 on these criteria. 85+ excellent, 70+ good, 50+ developing.</p></div></div><ul className="improvement-list">{content.rubric.map(c => <li key={c.criterion}><b>{c.criterion}:</b> {c.description}</li>)}</ul></section>}
     <div className="privacy-note">{content.disclaimer || 'Practice feedback describes your submitted answers. It is not a hiring decision or a measure of personality or character.'}</div>
   </>
+}
+
+const pct = value => value == null ? null : Math.round(value * 100)
+
+/** Camera coaching: what the camera saw, kept apart from the score (backend/app/services/presence.py). */
+function PresenceSection({ presence }) {
+  const tiles = [
+    ['Facing the camera', pct(presence.eye_contact)],
+    ['Sitting upright', pct(presence.upright)],
+    ['In the frame', pct(presence.face_visible)],
+    ['Hands moving (when in view)', pct(presence.gesturing)],
+  ].filter(([, value]) => value != null)
+  return <section className="panel"><div className="panel-heading"><div><h2>Delivery &amp; presence</h2><p>What the camera saw during {presence.answers} answer{presence.answers === 1 ? '' : 's'}. Coaching only: it is not part of your score.</p></div></div>
+    {tiles.map(([name, value]) => <div className="focus-row" key={name}><div className="focus-label"><span>{name}</span><b>{value}%</b></div><div className="meter"><i style={{ width: `${value}%` }}/></div></div>)}
+    {presence.face_touches > 0 && <p className="muted">Face touches: {presence.face_touches}</p>}
+    {presence.feedback?.length > 0 && <ul className="improvement-list">{presence.feedback.map(tip => <li key={tip}>{tip}</li>)}</ul>}
+    <p className="muted">Measured in your browser; no video was recorded or sent. Expressions such as smiling describe your face, not your feelings.</p>
+  </section>
 }

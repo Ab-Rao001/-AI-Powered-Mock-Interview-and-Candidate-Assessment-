@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import AnswerScore, Interview, InterviewResponse, Notification, Question, Report
-from app.services import panel
+from app.services import panel, presence
 from app.services.assessment import RUBRIC, TIPS, answer_average, band, build_assessment, method_summary, score_answer
 from app.services.llm import complete_json, last_model, llm_available
 from app.services.reports_pdf import write_report_pdf
@@ -198,6 +198,8 @@ def complete(db: Session, interview: Interview) -> Report:
                 "pause_observations": question.response.speech.pause_observations,
                 "voice_feedback": question.response.speech.voice_feedback,
             } if question.response.speech else None,
+            "presence": presence.notes({f: getattr(question.response.presence, f) for f in presence.FIELDS})
+                        if question.response.presence else None,
         })
     completed_at = datetime.now(timezone.utc)
     content = {
@@ -223,6 +225,8 @@ def complete(db: Session, interview: Interview) -> Report:
         "scoring_method": method_summary(scores),
         "rubric": [{"criterion": name, "description": desc} for name, (_, desc) in RUBRIC.items()],
         "disclaimer": DISCLAIMER,
+        # Camera coaching ("Delivery & presence"): kept apart from the score above, which reads only the answers.
+        "presence": presence.summary([q.response.presence for q in interview.questions if q.response]),
     }
     # The model-written summary is added in the background (add_summary_later): ~15-60 s on a CPU.
     content["summary"] = {"status": "pending"} if llm_available("summary") else None

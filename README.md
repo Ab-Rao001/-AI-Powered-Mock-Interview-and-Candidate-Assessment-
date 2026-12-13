@@ -186,7 +186,7 @@ GitHub Actions runs the backend suite plus frontend lint and build on pushes and
 
 Signed-out visitors see a public landing page at `/`; sign-in and sign-up are at `/login` and `/signup`. `npm run build` renders the landing page into `dist/index.html` as plain HTML, so search engines and link previews read it without running JavaScript (`scripts/prerender.mjs`). Every other address is served `dist/app.html`, the plain app shell (`frontend/nginx.conf`). Set `PUBLIC_APP_URL` to the site's https address before building, so the build can write the canonical link and sitemap. Docker Compose passes it from `.env`. Edit the landing text in `frontend/src/lib/landingContent.js`; every statement there must describe what the app really does.
 
-Production mode requires a strong secret, PostgreSQL, SMTP credentials, a public HTTPS app URL, and non-local CORS origins. Configure TLS at the deployment platform and schedule `scripts/backup.py`. The Compose stack is a reproducible local stack, not a hardened public deployment. Camera/facial analysis and a separate native mobile app are not implemented; see `IMPLEMENTATION_STATUS.md`.
+Production mode requires a strong secret, PostgreSQL, SMTP credentials, a public HTTPS app URL, and non-local CORS origins. Configure TLS at the deployment platform and schedule `scripts/backup.py`. The Compose stack is a reproducible local stack, not a hardened public deployment. Camera coaching runs in the browser (no video leaves the device); a separate native mobile app is not implemented; see `IMPLEMENTATION_STATUS.md`.
 
 ## Security configuration
 

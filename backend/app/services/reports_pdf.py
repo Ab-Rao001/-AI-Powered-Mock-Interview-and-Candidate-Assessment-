@@ -72,6 +72,16 @@ def write_report_pdf(report_id: str, payload: dict) -> str:
         w.heading("Preparation recommendations")
         for item in payload["recommendations"]:
             w.line(f"- {item['title']}: {item['detail']}")
+    presence = payload.get("presence")
+    if presence:
+        w.heading("Delivery & presence (camera coaching, not part of the score)")
+        pct = lambda v: "-" if v is None else f"{round(v * 100)}%"  # noqa: E731
+        w.line(f"Watched {presence['answers']} answer(s), {round(presence['seconds'])} s. Facing the camera: "
+               f"{pct(presence.get('eye_contact'))}. Sitting upright: {pct(presence.get('upright'))}. "
+               f"Hands moving: {pct(presence.get('gesturing'))}. Face touches: {presence.get('face_touches', 0)}.", size=9)
+        for tip in presence.get("feedback") or []:
+            w.line(f"- {tip}")
+        w.line("Measured in your browser; no video was recorded. Expressions describe the face, not feelings.", size=8)
     w.heading("Answers")
     for item in payload.get("answers", []):
         w.line(f"Q. {item['question']}", "Helvetica-Bold", 10)

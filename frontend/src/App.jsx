@@ -173,7 +173,7 @@ function App() {
         <Routes>
           <Route path="/" element={<HomePage user={user} data={dashboard} onNavigate={navigate} onStart={() => navigate('/practice')} onReport={openReport} onInterview={openInterview} onRetry={startRetry} onStartRecommended={startRecommended} busy={busy} />}/>
           <Route path="/practice" element={<PracticePage user={user} roles={roles} resumes={resumes} syllabi={syllabi} onStart={startInterview} busy={busy} />}/>
-          <Route path="/session/:id" element={<SessionRoute onError={setError} onEnd={id => { if (window.confirm('End this interview now? Submitted answers will be assessed and saved.')) finishInterview(id, 'cancel') }} onComplete={id => finishInterview(id, 'complete')} />}/>
+          <Route path="/session/:id" element={<SessionRoute cameraAllowed={Boolean(user?.consent_video)} onError={setError} onEnd={id => { if (window.confirm('End this interview now? Submitted answers will be assessed and saved.')) finishInterview(id, 'cancel') }} onComplete={id => finishInterview(id, 'complete')} />}/>
           <Route path="/history" element={<HistoryPage rows={interviews} onOpen={openInterview} onReport={openReport} onNew={() => navigate('/practice')} onReschedule={async (id, scheduledAt) => { try { await request(`/interviews/${id}/schedule`, { method: 'PATCH', body: JSON.stringify({ scheduled_at: scheduledAt }) }); await refresh(); notify('Interview rescheduled.') } catch (e) { setError(e.message) } }} onCancel={async id => { if (!window.confirm('Cancel this scheduled interview?')) return; try { await request(`/interviews/${id}/cancel`, { method: 'POST' }); await refresh(); notify('Interview cancelled.') } catch (e) { setError(e.message) } }} />}/>
           <Route path="/resume" element={<ResumePage track={track} resumes={resumes} roles={roles} onRefresh={refresh} onError={setError} notify={notify} />}/>
           <Route path="/study" element={<StudyPage syllabi={syllabi} onRefresh={refresh} onError={setError} notify={notify} />}/>
@@ -193,7 +193,7 @@ function App() {
 }
 
 /** Loads the interview named in the URL so a session survives refresh and can be resumed by link. */
-function SessionRoute({ onError, onEnd, onComplete }) {
+function SessionRoute({ cameraAllowed, onError, onEnd, onComplete }) {
   const { id } = useParams()
   const [interview, setInterview] = useState(null)
   const [failed, setFailed] = useState(false)
@@ -205,7 +205,7 @@ function SessionRoute({ onError, onEnd, onComplete }) {
   if (failed) return <div className="panel"><Empty title="Interview not available" text="It may have been removed, or the link is incorrect."/></div>
   if (!interview || interview.id !== id) return <div className="loading-card">Loading interview…</div>
   if (interview.raw_status === 'completed' && interview.report_id) return <Navigate to={`/reports/${interview.report_id}`} replace />
-  return <SessionPage key={interview.id} interview={interview} onChange={setInterview} onEnd={() => onEnd(id)} onComplete={() => onComplete(id)} onError={onError} />
+  return <SessionPage key={interview.id} interview={interview} cameraAllowed={cameraAllowed} onChange={setInterview} onEnd={() => onEnd(id)} onComplete={() => onComplete(id)} onError={onError} />
 }
 
 function ReportRoute({ onBack, onError, onRetry, busy }) {

@@ -14,6 +14,7 @@ from app.models import (
     InterviewResponse,
     JobRole,
     Notification,
+    PresenceAnalysis,
     Question,
     Report,
     ResearchSource,
@@ -22,7 +23,7 @@ from app.models import (
     Syllabus,
     User,
 )
-from app.services import panel, progress, reports, transcription
+from app.services import panel, presence, progress, reports, transcription
 from app.services.documents import dumps, loads
 from app.services.llm import llm_available
 from app.services.questions import (
@@ -57,6 +58,21 @@ class InterviewIn(BaseModel):
     interview_format: str = "single"  # "panel": several members take turns and cross-question (services/panel.py)
 
 
+class PresenceIn(BaseModel):
+    """Camera coaching for one answer, measured in the browser (frontend/src/lib/presence.js); no video is sent."""
+    seconds: float = Field(ge=0, le=7200)
+    face_visible: float | None = Field(default=None, ge=0, le=1)
+    other_person: float | None = Field(default=None, ge=0, le=1)
+    eye_contact: float | None = Field(default=None, ge=0, le=1)
+    looking_down: float | None = Field(default=None, ge=0, le=1)
+    head_movement: float | None = Field(default=None, ge=0, le=1000)
+    upright: float | None = Field(default=None, ge=0, le=1)
+    gesturing: float | None = Field(default=None, ge=0, le=1)
+    face_touches: int = Field(default=0, ge=0, le=1000)
+    smiling: float | None = Field(default=None, ge=0, le=1)
+    brow_tension: float | None = Field(default=None, ge=0, le=1)
+
+
 class AnswerIn(BaseModel):
     question_id: str
     answer_text: str = Field(min_length=1, max_length=12000)
@@ -69,6 +85,8 @@ class AnswerIn(BaseModel):
     # Measured in the browser from the microphone: speech loudness (dBFS) and pitch variation (semitones).
     volume_db: float | None = Field(default=None, ge=-100, le=0)
     pitch_variation: float | None = Field(default=None, ge=0, le=24)
+    # With camera coaching on (and camera consent given): what the camera saw during the answer.
+    presence: PresenceIn | None = None
 
 
 class DeliveryIn(BaseModel):
@@ -94,6 +112,13 @@ def _owned(db: Session, interview_id: str, user: User) -> Interview:
     return row
 
 
+def _presence_out(row: PresenceAnalysis | None) -> dict | None:
+    if not row:
+        return None
+    return {**{field: getattr(row, field) for field in presence.FIELDS}, "seconds": row.seconds,
+            "feedback": presence.notes({field: getattr(row, field) for field in presence.FIELDS})}
+
+
 def _question_out(q: Question) -> dict:
     response = None
     if q.response:
@@ -117,6 +142,7 @@ def _question_out(q: Question) -> dict:
             "duration_seconds": q.response.duration_seconds,
             "submitted_at": q.response.submitted_at.isoformat(),
             "speech": speech,
+            "presence": _presence_out(q.response.presence),
         }
     return {
         "id": q.id,
@@ -470,7 +496,9 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
         response = question.response
         if response.speech:
             db.delete(response.speech)
-            db.flush()
+        if response.presence:
+            db.delete(response.presence)
+        db.flush()
     else:
         response = InterviewResponse(
             interview_id=row.id,
@@ -488,6 +516,9 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
         stats = analyze_speech(text, body.duration_seconds, pauses, body.speaking_seconds,
                                body.volume_db if spoken else None, body.pitch_variation if spoken else None)
         db.add(SpeechAnalysis(response_id=response.id, **stats))
+    if body.presence and user.consent_video and body.presence.seconds > 0:
+        measured = body.presence.model_dump()
+        db.add(PresenceAnalysis(response_id=response.id, **measured, feedback=presence.feedback(measured)))
     follow = None
     existing_follow = [q for q in row.questions if q.parent_question_id == question.id]
     follow_text = None

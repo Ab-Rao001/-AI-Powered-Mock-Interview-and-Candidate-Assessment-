@@ -78,6 +78,10 @@ def write_report_pdf(report_id: str, payload: dict) -> str:
         w.line(f"You asked: {asked['answer'][:600]}")
         for note in asked.get("notes") or []:
             w.line(f"- {note}")
+    if payload.get("adaptive"):
+        w.heading("How the interview adapted")
+        for line in payload["adaptive"]:
+            w.line(f"- {line}")
     presence = payload.get("presence")
     if presence:
         w.heading("Delivery & presence (camera coaching, not part of the score)")

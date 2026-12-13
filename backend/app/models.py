@@ -208,6 +208,8 @@ class Interview(Base):
     interview_format: Mapped[str] = mapped_column(String(20), default="single", server_default="single")
     # The candidate's experience for this interview (services/levels.py): shapes the questions; "" when not given.
     experience_level: Mapped[str] = mapped_column(String(50), default="", server_default="")
+    # Adaptive difficulty (services/adaptive.py): each change of target difficulty, as JSON [{after, average, target}].
+    difficulty_trail: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
 
     user: Mapped["User"] = relationship(back_populates="interviews")
     role: Mapped["JobRole"] = relationship()

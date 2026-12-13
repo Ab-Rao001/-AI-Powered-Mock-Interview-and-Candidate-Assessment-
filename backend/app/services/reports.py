@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import AnswerScore, Interview, InterviewResponse, Notification, Question, Report
-from app.services import levels, panel, presence
+from app.services import adaptive, levels, panel, presence
 from app.services.assessment import RUBRIC, TIPS, answer_average, band, build_assessment, method_summary, score_answer
 from app.services.llm import complete_json, last_model, llm_available
 from app.services.reports_pdf import write_report_pdf
@@ -55,6 +55,22 @@ def prescore(question, interview_type: str) -> None:
         if len(_prescored) >= MAX_PRESCORED:
             _prescored.pop(next(iter(_prescored)))
         _prescored[key] = _prescore_pool.submit(score_answer, q, r, interview_type)
+
+
+def background_score(question, timeout: float = 0) -> float | None:
+    """The average rubric score of an answer scored in the background, waiting up to ``timeout`` seconds for it;
+    None when it was never queued (a restart), is still running, or failed. Leaves the result for the report."""
+    response = question.response
+    if response is None or not response.answer_text.strip():
+        return None
+    with _prescored_lock:
+        future = _prescored.get((response.id, hash(response.answer_text)))
+    if future is None:
+        return None
+    try:
+        return answer_average(future.result(timeout=timeout))
+    except Exception:  # still running (TimeoutError) or failed: decide without it
+        return None
 
 
 def _score_all(interview: Interview) -> list[AnswerScore]:
@@ -239,6 +255,7 @@ def complete(db: Session, interview: Interview) -> Report:
         "presence": presence.summary([q.response.presence for q in interview.questions if q.response]),
         "experience_level": interview.experience_level or None,
         "candidate_questions": _candidate_questions(interview),
+        "adaptive": adaptive.describe(adaptive.summary(interview)) or None,
     }
     # The model-written summary is added in the background (add_summary_later): ~15-60 s on a CPU.
     content["summary"] = {"status": "pending"} if llm_available("summary") else None

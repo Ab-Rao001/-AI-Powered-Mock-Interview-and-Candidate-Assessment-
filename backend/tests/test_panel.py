@@ -102,7 +102,7 @@ def test_panel_starts_with_the_chair_and_each_member_asks_in_turn(monkeypatch):
     assert first["topic"] == panel.OPENING_TOPIC and first["panelist"] == "chair" and first["panelist_title"] == "Chairman"
     assert all(q["panelist"] == "chair" for q in interview["questions"])
 
-    questions.write_rest(interview["id"])
+    questions.write_rest(interview["id"], pace=False)  # the whole panel (paced writing: tests/test_adaptive.py)
     after = client.get(f"/api/interviews/{interview['id']}", headers=headers).json()
     assert after["questions_status"] == "ready"
     asked = after["questions"]
@@ -133,7 +133,7 @@ def test_each_block_is_saved_as_soon_as_it_is_written(monkeypatch):
             yield rows
 
     monkeypatch.setattr(questions, "panel_chunks", watching)
-    questions.write_rest(interview["id"])
+    questions.write_rest(interview["id"], pace=False)  # the whole panel (paced writing: tests/test_adaptive.py)
     assert seen == sorted(seen) and len(set(seen)) == len(seen) > 3  # more questions were saved before each new block
     after = client.get(f"/api/interviews/{interview['id']}", headers=headers).json()
     # The panel's questions, then the candidate's own questions for the panel (a hiring panel, not a commission board).

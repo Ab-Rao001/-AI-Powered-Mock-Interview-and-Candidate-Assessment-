@@ -245,6 +245,23 @@ def score_answer(question, response, category: str) -> AnswerScore:
     return _score_row(response, scores, method, comment, rewrite, low_conf)
 
 
+def quick_score(question, answer: str, category: str) -> float:
+    """A fast average score for decisions during the interview (adaptive difficulty): the rules and the trained answer
+    model with the off-topic check, never an LLM call. The report still uses ``score_answer``."""
+    answer = answer.strip()
+    reference = question.reference_points or ""
+    rules = _rule_scores(question, answer)
+    scores = rules
+    probs = ml.answer_label_probabilities(question.question_text, reference, answer) if reference else None
+    if probs:
+        scores = model_scores(probs, rules)
+    if len(answer.split()) >= SHORT_ANSWER_WORDS and ml.answer_off_topic(
+            question.question_text, answer, getattr(question, "category", "") or category):
+        scores = _cap_off_topic(scores, rules)
+    fields = [field for field, _ in RUBRIC.values()]
+    return sum(scores[field] for field in fields) / len(fields)
+
+
 def _score_row(response, scores, method, comment, rewrite, low_conf) -> AnswerScore:
     return AnswerScore(
         response_id=response.id,

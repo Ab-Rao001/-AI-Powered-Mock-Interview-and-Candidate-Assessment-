@@ -37,6 +37,9 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
     {content.topics?.length > 0 && <section className="panel"><div className="panel-heading"><div><h2>Topics covered</h2><p>Average answer score for each topic in this session.</p></div></div>
       {content.topics.map(t => <div className="focus-row" key={t.topic}><div className="focus-label"><span>{t.topic}</span><b>{t.score}%</b></div><div className="meter"><i style={{ width: `${t.score}%` }}/></div></div>)}
     </section>}
+    {content.adaptive?.length > 0 && <section className="panel"><div className="panel-heading"><div><h2>How the interview adapted</h2><p>Later questions got harder or easier with how your answers were going, as a real interviewer would.</p></div></div>
+      <ul className="improvement-list">{content.adaptive.map(line => <li key={line}>{line}</li>)}</ul>
+    </section>}
     {content.candidate_questions && <section className="panel"><div className="panel-heading"><div><h2>Your questions for the interviewer</h2><p>Asking good questions is part of a real interview. Coaching only: not part of your score.</p></div></div>
       <p><b>You asked:</b> {content.candidate_questions.answer}</p>
       {content.candidate_questions.notes?.length > 0 && <ul className="improvement-list">{content.candidate_questions.notes.map(note => <li key={note}>{note}</li>)}</ul>}

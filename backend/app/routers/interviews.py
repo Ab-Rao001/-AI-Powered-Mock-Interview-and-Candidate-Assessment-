@@ -561,6 +561,8 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
     db.commit()
     if not levels.is_ask_turn(question):
         reports.prescore(question, row.interview_type)  # scored while the candidate answers the next question
+    if row.questions_status == "writing":
+        write_rest_later(row.id)  # the next block, aimed at how the answers are going (services/adaptive.py)
     return {"response_id": response.id, "follow_up": follow}
 
 

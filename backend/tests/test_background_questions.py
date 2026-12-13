@@ -63,7 +63,7 @@ def test_interview_starts_with_bank_questions_and_model_adds_the_rest(monkeypatc
     assert queued == [interview["id"]]
     starters = [q["question_text"] for q in interview["questions"]]
 
-    questions.write_rest(interview["id"])  # what the background worker runs
+    questions.write_rest(interview["id"], pace=False)  # all of it (paced writing: tests/test_adaptive.py)
     after = client.get(f"/api/interviews/{interview['id']}", headers=headers).json()
     assert after["questions_status"] == "ready"
     texts = [q["question_text"] for q in after["questions"]]
@@ -100,7 +100,7 @@ def test_failed_model_still_marks_the_interview_ready(monkeypatch):
         raise RuntimeError("model crashed")
 
     monkeypatch.setattr(questions, "_from_llm", broken)
-    questions.write_rest(interview["id"])
+    questions.write_rest(interview["id"], pace=False)
     after = client.get(f"/api/interviews/{interview['id']}", headers=headers).json()
     assert after["questions_status"] == "ready"  # the candidate is never left waiting forever
     assert len(after["questions"]) >= questions.STARTER_QUESTIONS

@@ -19,11 +19,13 @@ that quotes the report's headline. Each keeps the report's excerpt, so the answe
 """
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 
 from app.database import SessionLocal
 from app.models import Interview, JobRole, Question, ResearchSource, Resume, Syllabus
-from app.services import levels, panel, progress, question_bank
+from app.services import adaptive, levels, panel, progress, question_bank
 from app.services.documents import loads
 from app.ml import models as ml
 from app.services.llm import complete_json, local_busy
@@ -33,6 +35,12 @@ GOVERNMENT_CATEGORIES = {"Government", "Pakistan Affairs", "General Knowledge", 
 DIFFICULTY_FROM_LABEL = {"easy": "Beginner", "medium": "Intermediate", "hard": "Advanced",
                          "beginner": "Beginner", "intermediate": "Intermediate", "advanced": "Advanced"}
 DIFFICULTY_RANK = {"Beginner": 1, "Intermediate": 2, "Advanced": 3}
+
+
+def difficulty_of(interview: Interview) -> str:
+    """The difficulty to write at now: the adaptive target while the remaining questions are written
+    (services/adaptive.py, a plain attribute set by ``write_rest``, never saved), else the chosen difficulty."""
+    return getattr(interview, "target_difficulty", None) or interview.difficulty
 
 
 def question_count(duration: int) -> int:
@@ -63,7 +71,7 @@ def _category_ok(item_category: str, interview_type: str) -> bool:
 def _from_bank(role: JobRole, interview: Interview, limit: int, categories: tuple[str, ...] | None = None) -> list[dict]:
     """Bank questions for the role, preferring the requested category (``categories``: a panel member's) and the
     closest difficulty."""
-    wanted = DIFFICULTY_RANK.get(interview.difficulty, 2)
+    wanted = DIFFICULTY_RANK.get(difficulty_of(interview), 2)
     for_role = [item for item in question_bank.items() if "*" in item["roles"] or role.role_name in item["roles"]]
     # Semantic relevance to the role and chosen topics (embedding model); 0 when unavailable.
     query = " ".join([role.role_name, role.description or "", role.requirements or "", " ".join(loads(interview.selected_topics, []))])
@@ -246,6 +254,7 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         intro = "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
     already = "\n".join(f"- {q}" for q in (asked or [])[-12:])
     level = levels.brief(getattr(interview, "experience_level", ""), role)
+    adjusted = getattr(interview, "target_reason", "")
     if cv and count >= 2 and not syllabus_only:
         rules += (" One question must ask about a specific project, job or achievement named in the CV sections, by name, "
                   "so the candidate explains their own part in it.")
@@ -257,7 +266,8 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         "\"key_points\": string (3-6 short points a strong answer covers, separated by semicolons, e.g. \"indexes; query plan; caching\"), "
         "\"cites\": [labels such as \"S1\" or \"M2\"]}]}.",
         f"Role: {role.role_name} ({role.category})\nRole requirements: {role.requirements}\n"
-        f"Interview category: {interview.interview_type}\nTarget difficulty: {interview.difficulty} (mostly at this level)\n"
+        f"Interview category: {interview.interview_type}\nTarget difficulty: {difficulty_of(interview)} (mostly at this level)\n"
+        + (f"{adjusted}\n" if adjusted else "")
         + (f"{level}\n" if level else "")
         + (f"Panel member: {panelist.title}\n" if panelist else "")
         + f"Number of questions: {count}\n"
@@ -299,7 +309,7 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
             "topic": str(item.get("topic") or (cited_excerpts[0]["topic"] if cited_excerpts else interview.interview_type))[:150],
             "category": "Current Affairs" if report is not None else "Syllabus" if cited_excerpts and not cited_sources
                         else panelist.category if panelist else interview.interview_type,
-            "difficulty": DIFFICULTY_FROM_LABEL.get(str(item.get("difficulty") or "").lower(), interview.difficulty),
+            "difficulty": DIFFICULTY_FROM_LABEL.get(str(item.get("difficulty") or "").lower(), difficulty_of(interview)),
             "points": "; ".join(ml.key_points(str(item.get("key_points") or "")))[:1000],  # one stored format: "a; b; c"
             "source_title": source_title[:255],
             "source_url": source_url,
@@ -351,7 +361,7 @@ def _rows(interview: Interview, items: list[dict], start_index: int, panelist: s
             interview_id=interview.id,
             question_text=item["question"],
             category=item.get("category") or interview.interview_type,
-            difficulty=item.get("difficulty") or interview.difficulty,
+            difficulty=item.get("difficulty") or difficulty_of(interview),
             topic=item.get("topic") or "",
             reference_points=item.get("points") or "",
             source_title=item.get("source_title") or "",
@@ -411,18 +421,22 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
         cited = {i["source_url"] for i in written}
         if len(written) < news:
             progress.step("Adding questions from today's news")
-        written += [_news_question(r, interview.difficulty) for r in fresh_reports if r.source_url not in cited][: news - len(written)]
+        written += [_news_question(r, difficulty_of(interview)) for r in fresh_reports if r.source_url not in cited][: news - len(written)]
         items = [i for i in items if not i.get("news")]  # one or two, as planned: extra news questions are dropped
     if len(items) + len(written) < count and excerpts:
         covered = {item["topic"].lower() for item in items}
         uncovered = [e for e in excerpts if e["topic"].lower() not in covered]
-        items += _from_syllabus(syllabus, uncovered, interview.difficulty, count if source == "syllabus" else 3)
+        items += _from_syllabus(syllabus, uncovered, difficulty_of(interview), count if source == "syllabus" else 3)
     if len(items) + len(written) < count and source != "syllabus":
         progress.step("Adding questions from the curated bank")
         items += _from_bank(role, interview, count + len(exclude), panelist.bank if panelist else None)
     progress.step("Removing near-duplicate questions")
     progress.note_model("sentence embeddings" if ml.status().get("embedding_model") else "")
     unique = _distinct(_with_news(items, written, count), count, exclude)
+    if len(unique) < count and source != "syllabus":  # the model's question repeated one already asked: use the bank
+        unique = _distinct(_with_news(items, written, count) + _from_bank(role, interview, count + len(exclude) + 3,
+                                                                          panelist.bank if panelist else None),
+                           count, exclude)
     if not exclude and len(unique) < 3:  # never start an interview with fewer than three questions
         for item in _from_bank(role, interview, count + 3):
             if all(item["question"] != kept["question"] for kept in unique):
@@ -534,53 +548,128 @@ def build_panel(interview: Interview, role: JobRole, resume: Resume | None, syll
 
 _writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="questions")
 log = logging.getLogger(__name__)
+_queued: set[str] = set()
+_queued_lock = Lock()
+
+# The model writes the remaining questions a few at a time, keeping this many unanswered main questions ready, so
+# each block can be aimed at how the candidate's answers are going (services/adaptive.py) and still be written
+# before the candidate needs it. Each submitted answer queues the next block.
+# A one-interviewer interview has few main questions (3-5 besides its frame), so it is written one question at a time
+# with one waiting: the question being answered and the next. A panel writes a member's block (panel.CHUNK) at a time.
+AHEAD = 2
+PANEL_AHEAD = 4
+CHUNK = 1
+SCORE_WAIT = 5    # seconds to wait for the background (LLM) scores before using the fast estimate
 
 
 def write_rest_later(interview_id: str) -> None:
-    """Queue the model's questions for an interview saved with questions_status "writing" (after commit)."""
-    _writer.submit(write_rest, interview_id)
+    """Queue writing more of an interview's questions (after commit). Repeated calls while one is queued merge."""
+    with _queued_lock:
+        if interview_id in _queued:
+            return
+        _queued.add(interview_id)
+    _writer.submit(_write_queued, interview_id)
 
 
-def write_rest(interview_id: str) -> None:
-    """Write the rest of an interview's questions and mark it ready. Runs in the background with its own session."""
+def _write_queued(interview_id: str) -> None:
+    with _queued_lock:
+        _queued.discard(interview_id)  # an answer submitted from now on queues one more run
+    write_rest(interview_id)
+
+
+def _ahead(interview: Interview) -> int:
+    """Main questions written but not answered yet."""
+    return sum(1 for q in interview.questions if not q.is_followup and q.response is None)
+
+
+def _aim(interview: Interview) -> None:
+    """Choose the difficulty for the next block from the background scores of the answers so far (plain attributes
+    read by ``difficulty_of`` and the question writer), and record a change on the interview for the report."""
+    from app.services.assessment import quick_score
+    from app.services.reports import background_score  # local: reports is the heavier module
+
+    answered = sorted((q for q in interview.questions if q.response is not None and adaptive.counts(q)),
+                      key=lambda q: q.order_index)
+    deadline = time.monotonic() + SCORE_WAIT
+    scores = []
+    for q in answered[-adaptive.WINDOW:]:
+        # The background (LLM) score when it is ready; on a CPU it often is not yet, so the fast estimate decides.
+        score = background_score(q, timeout=max(0.0, deadline - time.monotonic()))
+        if score is None and q.response.answer_text.strip():
+            score = quick_score(q, q.response.answer_text, interview.interview_type)
+        if score is not None:
+            scores.append(score)
+    chosen, average = adaptive.target(interview.difficulty, scores)
+    interview.target_difficulty = chosen
+    interview.target_reason = adaptive.reason(interview.difficulty, chosen, average)
+    adaptive.record(interview, answered=len(answered), average=average, chosen=chosen)
+
+
+def _stopped(interview: Interview) -> bool:
+    return interview.questions_status != "writing" or interview.status in {"completed", "cancelled"}
+
+
+def _sources(db, interview: Interview):
+    syllabus = db.get(Syllabus, interview.syllabus_id) if interview.syllabus_id else None
+    resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
+    sources = [] if interview.question_source == "syllabus" else (
+        db.query(ResearchSource)
+        .filter(ResearchSource.job_role_id == interview.job_role_id, ResearchSource.user_id == interview.user_id)
+        .all()
+    )
+    return syllabus, resume, sources
+
+
+def write_rest(interview_id: str, pace: bool = True) -> None:
+    """Write more of an interview's questions in the background, with its own session: block by block until
+    ``AHEAD`` questions are waiting (``pace``; the next answer queues the next block), or all of them. When every
+    question is written, the frame's closing question and the candidate's questions follow and it is marked ready.
+    Study-material interviews are written at once: their questions come from a fixed set of excerpts."""
     db = SessionLocal()
     try:
         interview = db.get(Interview, interview_id)
         if not interview or interview.questions_status != "writing":
             return
         if panel.is_panel(interview):
-            _write_panel(db, interview)
+            _write_panel(db, interview, pace)
             return
+        pace = pace and interview.question_source != "syllabus"
         closing = ask = None
         try:
-            existing = [q for q in interview.questions if not q.is_followup]
             # The frame's closing question and the candidate's questions come after the model's (an interview whose
             # starters have the opening question was created with the frame).
             _, closing, ask = frame(interview, interview.role)
-            if not any(q.topic == levels.OPENING_TOPIC for q in existing):
+            if not any(q.topic == levels.OPENING_TOPIC for q in interview.questions if not q.is_followup):
                 closing = ask = None
-            wanted = planned_count(interview) - len(existing) - (1 if closing else 0)
-            rows: list[Question] = []
-            if wanted > 0:
-                syllabus = db.get(Syllabus, interview.syllabus_id) if interview.syllabus_id else None
-                resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
-                sources = [] if interview.question_source == "syllabus" else (
-                    db.query(ResearchSource)
-                    .filter(ResearchSource.job_role_id == interview.job_role_id, ResearchSource.user_id == interview.user_id)
-                    .all()
-                )
-                rows = build_questions(interview, interview.role, resume, syllabus, sources, count=wanted,
+            syllabus, resume, sources = _sources(db, interview)
+            while True:
+                db.refresh(interview)  # the candidate may have answered, finished or cancelled meanwhile
+                if _stopped(interview):
+                    break
+                existing = [q for q in interview.questions if not q.is_followup]
+                wanted = planned_count(interview) - len(existing) - (1 if closing else 0)
+                if wanted <= 0:
+                    break
+                if pace and _ahead(interview) >= AHEAD:
+                    return  # enough is waiting; the next answer queues the next block
+                _aim(interview)
+                n = min(wanted, CHUNK) if pace else wanted
+                rows = build_questions(interview, interview.role, resume, syllabus, sources, count=n,
                                        exclude=[q.question_text for q in existing],
                                        start_index=max((q.order_index for q in interview.questions), default=-1) + 1,
-                                       used_urls={q.source_url for q in existing if q.source_url})
+                                       used_urls={q.source_url for q in existing if q.source_url})[:n]
+                for row in rows:
+                    db.add(row)
+                db.commit()
+                if len(rows) < n:
+                    break  # nothing more to add (no model, and the bank has run out)
         except Exception:
             log.exception("Writing the remaining questions failed for interview %s", interview_id)
-            rows = []
-        last = max([q.order_index for q in interview.questions] + [r.order_index for r in rows], default=-1)
-        rows += _rows(interview, [i for i in (closing, ask) if i], last + 1)
-        db.refresh(interview)  # the candidate may have finished or cancelled while the model was writing
-        if interview.questions_status == "writing" and interview.status not in {"completed", "cancelled"}:
-            for row in rows:
+            db.rollback()
+        db.refresh(interview)
+        if not _stopped(interview):
+            last = max((q.order_index for q in interview.questions), default=-1)
+            for row in _rows(interview, [i for i in (closing, ask) if i], last + 1):
                 db.add(row)
         interview.questions_status = "ready"
         db.commit()
@@ -591,20 +680,24 @@ def write_rest(interview_id: str) -> None:
         db.close()
 
 
-def _write_panel(db, interview: Interview) -> None:
-    """Write a panel's remaining questions block by block, saving each block as it is ready."""
+def _write_panel(db, interview: Interview, pace: bool = True) -> None:
+    """Write a panel's remaining questions block by block, saving each block as it is ready, until ``PANEL_AHEAD``
+    questions are waiting (``pace``) or the panel is complete."""
     interview_id = interview.id
+    finished = True
     try:
-        syllabus = db.get(Syllabus, interview.syllabus_id) if interview.syllabus_id else None
-        resume = db.get(Resume, interview.resume_id) if interview.resume_id else None
-        sources = [] if interview.question_source == "syllabus" else (
-            db.query(ResearchSource)
-            .filter(ResearchSource.job_role_id == interview.job_role_id, ResearchSource.user_id == interview.user_id)
-            .all()
-        )
-        for rows in panel_chunks(interview, interview.role, resume, syllabus, sources, list(interview.questions)):
-            db.refresh(interview)  # the candidate may have finished or cancelled while the model was writing
-            if interview.questions_status != "writing" or interview.status in {"completed", "cancelled"}:
+        syllabus, resume, sources = _sources(db, interview)
+        blocks = panel_chunks(interview, interview.role, resume, syllabus, sources, list(interview.questions))
+        while True:
+            db.refresh(interview)  # the candidate may have answered, finished or cancelled meanwhile
+            if _stopped(interview):
+                break
+            if pace and _ahead(interview) >= PANEL_AHEAD:
+                finished = False
+                break
+            _aim(interview)
+            rows = next(blocks, None)
+            if rows is None:
                 break
             for row in rows:
                 db.add(row)
@@ -612,6 +705,9 @@ def _write_panel(db, interview: Interview) -> None:
     except Exception:
         log.exception("Writing the panel's questions failed for interview %s", interview_id)
         db.rollback()
+        finished = True
+    if not finished:
+        return
     interview = db.get(Interview, interview_id)
     if interview is not None:
         interview.questions_status = "ready"

@@ -93,7 +93,7 @@ function Users({ me, notify, onError }) {
         </div>}</td>
       </tr>)}
     </tbody></table></div> : <Empty title="No accounts found" text="Try another search."/>}
-    {data?.pages > 1 && <div className="admin-pager"><button className="button secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>← Previous</button><span>Page {page} of {data.pages}</span><button className="button secondary" disabled={page >= data.pages} onClick={() => setPage(p => p + 1)}>Next →</button></div>}
+    {data?.pages > 1 && <div className="admin-pager"><button className="button secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button><span>Page {page} of {data.pages}</span><button className="button secondary" disabled={page >= data.pages} onClick={() => setPage(p => p + 1)}>Next</button></div>}
   </section>
 }
 
@@ -193,6 +193,6 @@ function Audit({ onError }) {
     {data.events.length ? <div className="table-wrap"><table><thead><tr><th>WHEN</th><th>WHO</th><th>ACTION</th><th>DETAIL</th></tr></thead><tbody>
       {data.events.map(e => <tr key={e.id}><td>{fmt(e.created_at)}</td><td>{e.actor_email}</td><td><span className="status">{e.action}</span></td><td><small>{Object.entries(e.detail).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join(' · ')}</small></td></tr>)}
     </tbody></table></div> : <Empty title="No administrative actions yet" text="Changes to accounts, roles and questions will be listed here."/>}
-    {pages > 1 && <div className="admin-pager"><button className="button secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>← Newer</button><span>Page {page} of {pages}</span><button className="button secondary" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>Older →</button></div>}
+    {pages > 1 && <div className="admin-pager"><button className="button secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Newer</button><span>Page {page} of {pages}</span><button className="button secondary" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>Older</button></div>}
   </section>
 }

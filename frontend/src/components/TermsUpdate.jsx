@@ -14,7 +14,7 @@ export default function TermsUpdate({ onAccepted, onError }) {
       <h2 id="terms-update-title">Our Terms and Privacy Policy</h2>
       <p>Please read the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and the <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>. They explain what we store, how the AI feedback works and how to download or delete your data.</p>
       <p className="muted">You can delete your account in Settings at any time.</p>
-      <button className="button primary full" onClick={accept} disabled={busy}>{busy ? 'Saving…' : 'I accept →'}</button>
+      <button className="button primary full" onClick={accept} disabled={busy}>{busy ? 'Saving…' : 'I accept'}</button>
     </div>
   </div>
 }

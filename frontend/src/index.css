@@ -1,2 +1,115 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
-:root{font-family:'DM Sans',Inter,system-ui,sans-serif;color:#25333a;background:#faf8f3;font-synthesis:none;text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;--ink:#25333a;--muted:#77858a;--paper:#fff;--canvas:#faf8f3;--tint:#f3f0e8;--line:#e8e4da;--teal:#176b87;--teal-dark:#10546d;--teal-pale:#e3f0f2;--green:#258158;--amber:#b87924;--red:#bd514b;--shadow:0 8px 24px rgba(42,55,51,.045);font-weight:400}*{box-sizing:border-box}body{margin:0;min-width:320px;min-height:100vh}button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}a{color:inherit;text-decoration:none}h1,h2,h3,p{margin:0}h1,h2,h3{font-family:Manrope,'DM Sans',sans-serif;letter-spacing:-.035em}input,select,textarea{background:#fff;border:1px solid var(--line);border-radius:10px;padding:11px 13px;width:100%;outline:0;transition:border-color .16s,box-shadow .16s}input:focus,select:focus,textarea:focus{border-color:#63a6b7;box-shadow:0 0 0 3px rgba(23,107,135,.1)}textarea{resize:vertical}button:focus-visible,a:focus-visible{outline:3px solid rgba(23,107,135,.35);outline-offset:2px}::selection{background:#d7edf0}
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-sans/700.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+/* Design tokens: navy + coral, IBM Plex. Every colour in App.css comes from here, so dark mode is one block. */
+:root {
+  --font-sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+
+  --navy-950: #0B1626;
+  --navy-900: #12233B;
+  --navy-800: #1D3557;
+  --navy-700: #284B78;
+  --coral-500: #E76F51;
+  --coral-600: #CF5637;
+
+  --canvas: #F4F6F9;          /* page */
+  --surface: #FFFFFF;         /* cards */
+  --subtle: #F7F8FA;          /* insets inside cards, table heads */
+  --line: #E2E6ED;
+  --line-strong: #C9D0DB;
+  --ink: #1A2230;             /* headings and body */
+  --text-2: #364052;
+  --muted: #5B6577;           /* supporting text */
+  --faint: #6E7889;           /* captions, metadata (AA on white) */
+
+  --primary: var(--navy-800); /* buttons, selected states */
+  --primary-hover: var(--navy-900);
+  --primary-strong: var(--navy-900);
+  --primary-soft: #E9EEF6;
+  --primary-line: #BFCDE2;
+  --link: #24467A;
+  --accent: var(--coral-500); /* highlights: progress, scores, the active nav marker */
+  --accent-text: #B4472B;
+  --accent-soft: #FCEDE8;
+
+  --success: #2E7D5B;  --success-soft: #E6F3EC;
+  --warning: #A86A12;  --warning-soft: #FBF1DE;
+  --danger: #B83A2E;   --danger-soft: #FBEAE7;
+
+  --sidebar: var(--navy-900);
+  --sidebar-ink: #D5DDEA;
+  --sidebar-muted: #8D9BB3;
+  --sidebar-hover: #1B3050;
+
+  --radius: 10px;
+  --radius-lg: 14px;
+  --shadow-color: rgba(18, 35, 59, .08);
+  --shadow: 0 1px 2px rgba(18, 35, 59, .06);
+  --focus: 0 0 0 3px rgba(40, 75, 120, .25);
+
+  /* names the older styles use */
+  --paper: var(--surface); --tint: var(--subtle); --teal: var(--primary); --teal-dark: var(--primary-hover);
+  --teal-pale: var(--primary-soft); --green: var(--success); --amber: var(--warning); --red: var(--danger);
+
+  color-scheme: light;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--canvas);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --canvas: #0E1522;
+  --surface: #151F31;
+  --subtle: #1A263B;
+  --line: #26344C;
+  --line-strong: #36476A;
+  --ink: #E6EBF3;
+  --text-2: #C5CDDA;
+  --muted: #9AA5B8;
+  --faint: #8592A8;
+  --primary: #3A65A3;
+  --primary-hover: #4673B4;
+  --primary-strong: #2C5189;
+  --primary-soft: #1D2D48;
+  --primary-line: #34507D;
+  --link: #9DBAE8;
+  --accent: #EF8468;
+  --accent-text: #F2A48F;
+  --accent-soft: #3A2421;
+  --success: #5FBF93;  --success-soft: #16302A;
+  --warning: #E0A447;  --warning-soft: #352A16;
+  --danger: #EE8277;   --danger-soft: #3A1F1E;
+  --sidebar: #0A111C;
+  --sidebar-hover: #16243A;
+  --shadow-color: rgba(0, 0, 0, .35);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3);
+  --focus: 0 0 0 3px rgba(157, 186, 232, .3);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--canvas); color: var(--ink); }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+a { color: inherit; text-decoration: none; }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { font-family: var(--font-sans); font-weight: 600; letter-spacing: -.01em; color: var(--ink); }
+input, select, textarea {
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; padding: 10px 12px;
+  width: 100%; outline: 0; transition: border-color .15s, box-shadow .15s;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--primary); box-shadow: var(--focus); }
+textarea { resize: vertical; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+::selection { background: var(--primary-soft); }
+.num, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }

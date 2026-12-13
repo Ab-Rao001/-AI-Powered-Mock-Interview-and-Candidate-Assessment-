@@ -139,7 +139,7 @@ export default function LegalPage({ kind }) {
   useEffect(() => { document.title = facts ? `${title} · ${facts.app_name}` : title }, [title, facts])
   return <div className="legal-page">
     <header className="legal-head">
-      <a className="brand" href="/"><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span></span></a>
+      <a className="brand" href="/"><span className="brand-mark">IA</span><span>InterviewAI</span></a>
       <nav><a href="/privacy" aria-current={kind !== 'terms' ? 'page' : undefined}>Privacy</a><a href="/terms" aria-current={kind === 'terms' ? 'page' : undefined}>Terms</a></nav>
     </header>
     <article className="legal-body">
@@ -151,7 +151,7 @@ export default function LegalPage({ kind }) {
         {!facts.operator_name && <div className="alert">This installation has not set its operator’s name and contact address (OPERATOR_NAME and CONTACT_EMAIL). They are required before it is offered to the public.</div>}
         {kind === 'terms' ? <Terms facts={facts}/> : <Privacy facts={facts}/>}
       </>}
-      <p className="legal-back"><a href="/">← Back to {facts?.app_name || 'the app'}</a></p>
+      <p className="legal-back"><a href="/">Back to {facts?.app_name || 'the app'}</a></p>
     </article>
   </div>
 }

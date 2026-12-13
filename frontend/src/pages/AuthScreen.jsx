@@ -96,7 +96,7 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
   const action = mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'reset' ? 'Update password' : 'Sign in'
   return <div className="auth-layout">
     <section className="auth-promo">
-      <a className="brand" href="/" onClick={e => { e.preventDefault(); navigate('/') }}><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span></span></a>
+      <a className="brand" href="/" onClick={e => { e.preventDefault(); navigate('/') }}><span className="brand-mark">IA</span><span>InterviewAI</span></a>
       <div className="promo-copy">
         <div className="eyebrow">Mock interviews for Pakistan</div>
         <h1>Make practice your advantage.</h1>
@@ -122,14 +122,14 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
           {mode !== 'forgot' && <Field label="Password"><input type="password" name="password" required minLength="8" autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'} value={form.password} onChange={set} placeholder="At least 8 characters" /></Field>}
           {mode === 'register' && <label className="terms-check"><input type="checkbox" required checked={accepted} onChange={e => setAccepted(e.target.checked)} /><span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and the <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span></label>}
           {security.captcha_required && <div className="captcha-wrap"><div ref={captchaElement} /><small>Protected by Cloudflare Turnstile.</small></div>}
-          <button className="button primary full" disabled={busy || (mode === 'reset' && !new URLSearchParams(window.location.search).get('token'))}>{busy ? 'Please wait…' : action} <span aria-hidden="true">→</span></button>
+          <button className="button primary full" disabled={busy || (mode === 'reset' && !new URLSearchParams(window.location.search).get('token'))}>{busy ? 'Please wait…' : action}</button>
         </form>
         <div className="auth-switch">
           {mode === 'login'
             ? <><button type="button" onClick={() => switchTo('forgot')}>Forgot password?</button><span>New here? <button type="button" onClick={() => switchTo('register')}>Create an account</button></span></>
             : mode === 'register'
               ? <span>Already have an account? <button type="button" onClick={() => switchTo('login')}>Sign in</button></span>
-              : <button type="button" onClick={() => switchTo('login')}>← Back to sign in</button>}
+              : <button type="button" onClick={() => switchTo('login')}>Back to sign in</button>}
         </div>
         <div className="auth-legal"><a href="/privacy">Privacy Policy</a><span aria-hidden="true">·</span><a href="/terms">Terms of Service</a></div>
       </div>

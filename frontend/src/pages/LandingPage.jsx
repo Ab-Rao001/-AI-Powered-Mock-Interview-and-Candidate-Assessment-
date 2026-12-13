@@ -35,7 +35,7 @@ export default function LandingPage({ onNavigate, isStatic = false }) {
   return <div className="landing" data-static={isStatic ? '' : undefined}>
     <header className="lp-header">
       <div className="lp-wrap lp-nav">
-        <a className="lp-brand" {...link('/')}><span className="brand-mark" aria-hidden="true">I</span><span>Interview<span className="brand-light">AI</span></span></a>
+        <a className="lp-brand" {...link('/')}><span className="brand-mark" aria-hidden="true">IA</span><span>InterviewAI</span></a>
         <nav className="lp-links" aria-label="Page sections">
           <a href="#government">Civil service</a>
           <a href="#tech">Tech jobs</a>
@@ -57,7 +57,7 @@ export default function LandingPage({ onNavigate, isStatic = false }) {
             <h1>Practise the interview before the interview.</h1>
             <p className="lp-lead">Panel-style practice for CSS, PMS, FPSC and PPSC, and realistic interviews for jobs in tech and business. Answer by typing or speaking, face follow-up questions, and get a scored report that shows exactly what to improve.</p>
             <div className="lp-cta">
-              <a className="button primary lp-big" {...link('/signup')}>Start practising <span aria-hidden="true">→</span></a>
+              <a className="button primary lp-big" {...link('/signup')}>Start practising</a>
               <a className="button secondary lp-big" href="#how">See how it works</a>
             </div>
             <div className="lp-paths"><span>Preparing for</span><a href="#government">CSS / PMS</a><a href="#government">FPSC / PPSC</a><a href="#government">Government posts</a><a href="#tech">Tech jobs</a></div>
@@ -88,7 +88,7 @@ export default function LandingPage({ onNavigate, isStatic = false }) {
               <ul className="lp-practice">
                 {GOVERNMENT_PRACTICE.map(([title, text]) => <li key={title}><b>{title}</b><span>{text}</span></li>)}
               </ul>
-              <a className="button primary lp-big lp-section-cta" {...link('/signup')}>Start a civil service interview <span aria-hidden="true">→</span></a>
+              <a className="button primary lp-big lp-section-cta" {...link('/signup')}>Start a civil service interview</a>
             </div>
           </div>
         </div>
@@ -100,7 +100,7 @@ export default function LandingPage({ onNavigate, isStatic = false }) {
             <div className="lp-eyebrow">Jobs in tech and business</div>
             <h2 id="tech-title">Interviews for the job you want</h2>
             <p>From fresh graduates to experienced developers: questions shaped around the role, its requirements and, if you add it, your CV.</p>
-            <a className="button secondary lp-big lp-section-cta" {...link('/signup')}>Start a job interview <span aria-hidden="true">→</span></a>
+            <a className="button secondary lp-big lp-section-cta" {...link('/signup')}>Start a job interview</a>
           </div>
           <div className="lp-tech-cards">
             <article><h3>Roles</h3><ul className="lp-chips">{TECH_ROLES.map(r => <li key={r}>{r}</li>)}</ul></article>
@@ -152,14 +152,14 @@ export default function LandingPage({ onNavigate, isStatic = false }) {
         <div className="lp-wrap">
           <h2>Your interview is a chance to show what you know.</h2>
           <p>Whether it is a commission panel or a job interview, practise for it one answer at a time.</p>
-          <a className="button white lp-big" {...link('/signup')}>Create your account <span aria-hidden="true">→</span></a>
+          <a className="button white lp-big" {...link('/signup')}>Create your account</a>
         </div>
       </section>
     </main>
 
     <footer className="lp-footer">
       <div className="lp-wrap lp-footer-grid">
-        <div><a className="lp-brand" {...link('/')}><span className="brand-mark" aria-hidden="true">I</span><span>Interview<span className="brand-light">AI</span></span></a><p>Built for candidates preparing across Pakistan.</p></div>
+        <div><a className="lp-brand" {...link('/')}><span className="brand-mark" aria-hidden="true">IA</span><span>InterviewAI</span></a><p>Built for candidates preparing across Pakistan.</p></div>
         <nav aria-label="Footer"><a href="#government">CSS / PMS / FPSC / PPSC</a><a href="#tech">Tech jobs</a><a {...link('/login')}>Sign in</a><a {...link('/signup')}>Create account</a><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Service</a></nav>
       </div>
     </footer>

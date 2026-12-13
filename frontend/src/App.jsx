@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import './App.css'
+import './theme.css'
 import { clearToken, downloadFile, readToken, request, saveToken } from './lib/api'
 import { Empty } from './components/ui'
 import NotificationCenter from './components/NotificationCenter'
@@ -20,13 +21,14 @@ import ReportPage from './pages/ReportPage'
 import SettingsPage from './pages/SettingsPage'
 import HelpPage from './pages/HelpPage'
 import AdminPage from './pages/AdminPage'
+import { BookOpenText, ChartBar, Check, ClockCounterClockwise, DownloadSimple, FileText, Gear, House, PlusCircle, Question, ShieldCheck, SignOut } from './components/icons'
 
 // [path, sidebar label, icon, mobile label]
 const NAV = [
-  ['/', 'Overview', '⌂', 'Home'], ['/practice', 'New interview', '✦', 'Practice'], ['/history', 'Interview history', '◷', 'History'],
-  ['/resume', 'CV analyzer', '▤', 'CV'], ['/study', 'Study materials', '▧', 'Study'], ['/reports', 'Reports', '▥', 'Reports'], ['/settings', 'Settings', '⚙', 'Settings'], ['/help', 'Help & support', '?', 'Help'],
+  ['/', 'Overview', House, 'Home'], ['/practice', 'New interview', PlusCircle, 'Practice'], ['/history', 'History', ClockCounterClockwise, 'History'],
+  ['/resume', 'CV analyzer', FileText, 'CV'], ['/study', 'Study material', BookOpenText, 'Study'], ['/reports', 'Reports', ChartBar, 'Reports'], ['/settings', 'Settings', Gear, 'Settings'], ['/help', 'Help', Question, 'Help'],
 ]
-const ADMIN_NAV = ['/admin', 'Admin', '◆', 'Admin']
+const ADMIN_NAV = ['/admin', 'Admin', ShieldCheck, 'Admin']
 const crumbFor = pathname => pathname === '/admin' ? 'Platform admin' : pathname.startsWith('/session/') ? 'Interview session' : /^\/reports\/.+/.test(pathname) ? 'Performance report' : NAV.find(([path]) => path === pathname)?.[1] || 'Workspace'
 
 function App() {
@@ -158,14 +160,12 @@ function App() {
   const openInterview = id => navigate(`/session/${id}`)
   return <div className="app-shell">
     <aside className="sidebar">
-      <button className="brand" onClick={() => navigate('/')}><span className="brand-mark">I</span><span>Interview<span className="brand-light">AI</span><small>PREPARE WITH PURPOSE</small></span></button>
-      <div className="side-label">WORKSPACE</div>
-      <nav>{(user?.is_admin ? [...NAV, ADMIN_NAV] : NAV).map(([path, label, icon, shortLabel]) => <button key={path} aria-label={label} title={label} aria-current={location.pathname === path ? 'page' : undefined} className={`nav-link ${location.pathname === path ? 'selected' : ''}`} onClick={() => navigate(path)}><span className="nav-icon">{icon}</span><span className="nav-label-desktop">{label}</span><span className="nav-label-mobile">{shortLabel}</span>{path === '/reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}</nav>
-      <div className="side-note"><div className="side-note-icon">✦</div><b>Small steps, stronger interviews.</b><p>Your practice history stays here so you can see your progress.</p></div>
-      <button className="profile-button" onClick={() => navigate('/settings')}><span className="avatar">{(user?.full_name || 'U').split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase()}</span><span className="profile-name">{user?.full_name || 'Candidate'}<small>{user?.email}</small></span><span className="more">•••</span></button>
+      <button className="brand" onClick={() => navigate('/')}><span className="brand-mark">IA</span><span>InterviewAI</span></button>
+      <nav>{(user?.is_admin ? [...NAV, ADMIN_NAV] : NAV).map(([path, label, Icon, shortLabel]) => <button key={path} aria-label={label} title={label} aria-current={location.pathname === path ? 'page' : undefined} className={`nav-link ${location.pathname === path ? 'selected' : ''}`} onClick={() => navigate(path)}><Icon className="nav-icon" size={19} weight={location.pathname === path ? 'fill' : 'regular'} aria-hidden="true"/><span className="nav-label-desktop">{label}</span><span className="nav-label-mobile">{shortLabel}</span>{path === '/reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}</nav>
+      <button className="profile-button" onClick={() => navigate('/settings')}><span className="avatar">{(user?.full_name || 'U').split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase()}</span><span className="profile-name">{user?.full_name || 'Candidate'}<small>{user?.email}</small></span></button>
     </aside>
     <div className="main-column">
-      <header className="topbar"><div className="crumb">Candidate workspace <span>/</span> <b>{crumbFor(location.pathname)}</b></div><div className="top-actions"><span className="secure-label">● Your private workspace</span>{installPrompt && <button className="button secondary install-button" onClick={install} title="Install InterviewAI as an app on this device">⤓ Install app</button>}<NotificationCenter rows={notifications} onSelect={openNotification}/><button className="button quiet" onClick={logout}>Sign out</button></div></header>
+      <header className="topbar"><div className="crumb"><b>{crumbFor(location.pathname)}</b></div><div className="top-actions">{installPrompt && <button className="button secondary install-button" onClick={install} title="Install InterviewAI as an app on this device"><DownloadSimple size={16} aria-hidden="true"/> Install app</button>}<NotificationCenter rows={notifications} onSelect={openNotification}/><button className="button quiet" onClick={logout}><SignOut size={16} aria-hidden="true"/> Sign out</button></div></header>
       <main className="content">
         {error && <div role="alert" className="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
         {busy && !live && <div className="busy-line" role="status"><i /> Working…</div>}
@@ -179,7 +179,7 @@ function App() {
           <Route path="/study" element={<StudyPage syllabi={syllabi} onRefresh={refresh} onError={setError} notify={notify} />}/>
           <Route path="/reports" element={<ReportsPage reports={reports} onOpen={openReport} />}/>
           <Route path="/reports/:id" element={<ReportRoute onBack={() => navigate('/reports')} onError={setError} onRetry={id => startRetry([id])} busy={busy} />}/>
-          <Route path="/help" element={<HelpPage user={user} notify={notify} onError={setError} onNavigate={navigate} />}/>
+          <Route path="/help" element={user ? <HelpPage user={user} notify={notify} onError={setError} onNavigate={navigate} /> : <div className="loading-card">Loading your workspace…</div>}/>
           <Route path="/settings" element={user ? <SettingsPage user={user} roles={roles} onSaved={u => { setUser(u); notify('Settings saved.') }} onTokenRotated={newToken => { saveToken(newToken); setToken(newToken) }} onDeleted={logout} notify={notify} onError={setError} /> : <div className="loading-card">Loading your workspace…</div>}/>
           <Route path="/admin" element={!user ? <div className="loading-card">Loading your workspace…</div> : user.is_admin ? <AdminPage user={user} notify={notify} onError={setError} /> : <Navigate to="/" replace />}/>
           <Route path="*" element={<Navigate to="/" replace />}/>
@@ -188,7 +188,7 @@ function App() {
       <footer className="footer">InterviewAI <span>·</span> Practice feedback describes your submitted answers. It is not a hiring decision or a measure of personality. <span>·</span> <a href="/privacy">Privacy</a> <span>·</span> <a href="/terms">Terms</a></footer>
       {user && user.terms_accepted === false && <TermsUpdate onAccepted={setUser} onError={setError} />}
     </div>
-    {toast && <div className="toast" role="status">✓ &nbsp;{toast}</div>}
+    {toast && <div className="toast" role="status"><Check size={16} weight="bold" aria-hidden="true"/> {toast}</div>}
   </div>
 }
 

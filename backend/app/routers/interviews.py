@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -66,6 +66,9 @@ class AnswerIn(BaseModel):
     # From /transcribe (Whisper): silences between words and the measured speaking time.
     pauses: list[float] | None = Field(default=None, max_length=200)
     speaking_seconds: float = Field(default=0, ge=0, le=7200)
+    # Measured in the browser from the microphone: speech loudness (dBFS) and pitch variation (semitones).
+    volume_db: float | None = Field(default=None, ge=-100, le=0)
+    pitch_variation: float | None = Field(default=None, ge=0, le=24)
 
 
 class DeliveryIn(BaseModel):
@@ -103,6 +106,9 @@ def _question_out(q: Question) -> dict:
                 "pace_feedback": q.response.speech.pace_feedback,
                 "pause_observations": q.response.speech.pause_observations,
                 "filler_word_observations": q.response.speech.filler_word_observations,
+                "volume_db": q.response.speech.volume_db,
+                "pitch_variation": q.response.speech.pitch_variation,
+                "voice_feedback": q.response.speech.voice_feedback,
             }
         response = {
             "id": q.response.id,
@@ -478,7 +484,9 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
         db.flush()
     if body.answer_mode in {"voice", "video"} or body.duration_seconds:
         pauses = [p for p in body.pauses if 0 <= p <= 600] if body.pauses is not None else None
-        stats = analyze_speech(text, body.duration_seconds, pauses, body.speaking_seconds)
+        spoken = body.answer_mode == "voice"  # loudness and pitch describe a spoken answer only
+        stats = analyze_speech(text, body.duration_seconds, pauses, body.speaking_seconds,
+                               body.volume_db if spoken else None, body.pitch_variation if spoken else None)
         db.add(SpeechAnalysis(response_id=response.id, **stats))
     follow = None
     existing_follow = [q for q in row.questions if q.parent_question_id == question.id]
@@ -516,8 +524,11 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
 
 
 @router.post("/{interview_id}/transcribe")
-async def transcribe_answer(interview_id: str, audio: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Transcribe a recorded answer with Whisper. The audio is processed in memory and not stored."""
+async def transcribe_answer(interview_id: str, audio: UploadFile = File(...), prompt: str = Form(default="", max_length=2000),
+                            user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Transcribe a recorded answer, or one piece of it while the candidate speaks, with Whisper. The audio is
+    processed in memory and not stored. ``prompt``: the question and the answer so far, so the words of the subject
+    and the sentence being finished are recognised."""
     row = _owned(db, interview_id, user)
     if row.answer_mode != "voice":
         raise HTTPException(400, "This interview uses typed answers")
@@ -529,7 +540,7 @@ async def transcribe_answer(interview_id: str, audio: UploadFile = File(...), us
     if len(data) > transcription.MAX_AUDIO_BYTES:
         raise HTTPException(413, "The recording is too long; keep answers under about 10 minutes")
     try:
-        result = await run_in_threadpool(transcription.transcribe, data)
+        result = await run_in_threadpool(transcription.transcribe, data, prompt)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     if result is None:

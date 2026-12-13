@@ -96,7 +96,9 @@ def export_data(user: User = Depends(get_current_user), db: Session = Depends(ge
                             "communication": s.communication, "subject_knowledge": s.subject_knowledge, "clarity": s.clarity,
                             "method": s.method, "feedback": s.comments, "suggested_rewrite": s.rewrite} for s in r.scores],
                 "speech": {"words_per_minute": r.speech.words_per_minute, "filler_count": r.speech.filler_count,
-                           "pace": r.speech.pace_feedback, "clarity": r.speech.clarity_feedback} if r.speech else None,
+                           "pace": r.speech.pace_feedback, "clarity": r.speech.clarity_feedback,
+                           "volume_db": r.speech.volume_db, "pitch_variation_semitones": r.speech.pitch_variation,
+                           "voice": r.speech.voice_feedback} if r.speech else None,
             }
         return out
 

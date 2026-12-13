@@ -3,7 +3,35 @@ import re
 FILLERS = ("um", "uh", "erm", "like", "you know", "sort of", "kind of", "basically", "actually")
 
 
-def analyze_speech(answer: str, duration_seconds: int, pauses: list[float] | None = None, speaking_seconds: float = 0) -> dict:
+# Voice measurements come from the browser (frontend/src/lib/liveRecorder.js) with the microphone's automatic gain
+# control off. Hand-set guides, not learned: microphones differ, so the wording speaks of how the answer sounded on
+# this microphone. Speech at an ordinary distance from a laptop microphone sits around -35 to -15 dBFS; a pitch that
+# moves less than about 1.5 semitones (standard deviation) is heard as flat.
+QUIET_DB, LOUD_DB = -40.0, -10.0
+FLAT_SEMITONES, LIVELY_SEMITONES = 1.5, 3.0
+
+
+def voice_note(volume_db: float | None, pitch_variation: float | None) -> str:
+    notes = []
+    if volume_db is not None:
+        if volume_db < QUIET_DB:
+            notes.append("Your voice was quiet on this microphone: sit a little closer or speak up so every word carries.")
+        elif volume_db > LOUD_DB:
+            notes.append("Your voice was very loud on this microphone and may have distorted: sit a little further back.")
+        else:
+            notes.append("Your voice was at a clear, steady volume.")
+    if pitch_variation is not None:
+        if pitch_variation < FLAT_SEMITONES:
+            notes.append("Your tone stayed fairly flat. Lift your voice on the key point of each answer so it stands out.")
+        elif pitch_variation < LIVELY_SEMITONES:
+            notes.append("Your tone varied naturally, which keeps the panel listening.")
+        else:
+            notes.append("Your tone was lively and expressive.")
+    return " ".join(notes)
+
+
+def analyze_speech(answer: str, duration_seconds: int, pauses: list[float] | None = None, speaking_seconds: float = 0,
+                   volume_db: float | None = None, pitch_variation: float | None = None) -> dict:
     words = re.findall(r"[A-Za-z']+", answer)
     count = len(words)
     low = answer.lower()
@@ -57,4 +85,7 @@ def analyze_speech(answer: str, duration_seconds: int, pauses: list[float] | Non
         "pace_feedback": pace,
         "pause_observations": pause_note,
         "filler_word_observations": filler_note,
+        "volume_db": volume_db,
+        "pitch_variation": pitch_variation,
+        "voice_feedback": voice_note(volume_db, pitch_variation),
     }

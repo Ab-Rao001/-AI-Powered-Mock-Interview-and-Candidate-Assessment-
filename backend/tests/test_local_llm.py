@@ -115,20 +115,60 @@ def test_transcribe_endpoint_requires_consent_and_never_stores_audio(monkeypatch
     created = _voice_interview(h)
     assert created.status_code == 200, created.text
     interview_id = created.json()["id"]
-    monkeypatch.setattr(transcription, "transcribe", lambda audio: {
+    monkeypatch.setattr(transcription, "transcribe", lambda audio, prompt="": {
         "text": "Indexes speed up reads.", "duration_seconds": 3.0, "speaking_seconds": 2.5, "pauses": [2.2],
         "long_pauses": 1, "confidence": 0.9, "model": "whisper-small"})
     ok = client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"fake-audio", "audio/webm")})
     assert ok.status_code == 200 and ok.json()["text"] == "Indexes speed up reads."
     assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"", "audio/webm")}).status_code == 400
 
-    monkeypatch.setattr(transcription, "transcribe", lambda audio: None)
+    monkeypatch.setattr(transcription, "transcribe", lambda audio, prompt="": None)
     assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"x", "audio/webm")}).status_code == 503
 
     other = headers("voice-other@example.com")
     assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=other, files={"audio": ("a.webm", b"x", "audio/webm")}).status_code == 404
     client.patch("/api/profile", headers=h, json={"consent_audio": False})
     assert client.post(f"/api/interviews/{interview_id}/transcribe", headers=h, files={"audio": ("a.webm", b"x", "audio/webm")}).status_code == 403
+
+
+def test_voice_loudness_and_pitch_give_feedback():
+    assert "quiet" in analyze_speech("An answer.", 10, volume_db=-48)["voice_feedback"]
+    assert "very loud" in analyze_speech("An answer.", 10, volume_db=-6)["voice_feedback"]
+    steady = analyze_speech("An answer.", 10, volume_db=-24, pitch_variation=2.2)
+    assert "clear, steady volume" in steady["voice_feedback"] and "varied naturally" in steady["voice_feedback"]
+    assert "flat" in analyze_speech("An answer.", 10, pitch_variation=0.8)["voice_feedback"]
+    assert analyze_speech("An answer.", 10)["voice_feedback"] == ""  # nothing measured, nothing said
+
+
+def test_live_pieces_get_the_question_as_prompt_and_voice_measures_are_kept(monkeypatch):
+    h = headers("voice-live@example.com")
+    client.patch("/api/profile", headers=h, json={"consent_audio": True})
+    interview = _voice_interview(h).json()
+    prompts = []
+
+    def fake(audio, prompt=""):
+        prompts.append(prompt)
+        return {"text": "B-tree indexes.", "duration_seconds": 2.0, "speaking_seconds": 1.6, "pauses": [],
+                "long_pauses": 0, "confidence": 0.9, "model": "whisper-small"}
+
+    monkeypatch.setattr(transcription, "transcribe", fake)
+    question = interview["questions"][0]
+    piece = client.post(f"/api/interviews/{interview['id']}/transcribe", headers=h,
+                        files={"audio": ("piece.wav", b"RIFF-fake", "audio/wav")},
+                        data={"prompt": f"{question['question_text']} I would use"})
+    assert piece.status_code == 200 and prompts == [f"{question['question_text']} I would use"]
+
+    sent = client.post(f"/api/interviews/{interview['id']}/answers", headers=h, json={
+        "question_id": question["id"], "answer_text": "I would use B-tree indexes on the filtered columns.", "answer_mode": "voice",
+        "duration_seconds": 30, "speaking_seconds": 8, "pauses": [0.7, 2.4], "volume_db": -47.5, "pitch_variation": 0.9})
+    assert sent.status_code == 200, sent.text
+    speech = next(q for q in client.get(f"/api/interviews/{interview['id']}", headers=h).json()["questions"]
+                  if q["id"] == question["id"])["response"]["speech"]
+    assert speech["volume_db"] == -47.5 and speech["pitch_variation"] == 0.9
+    assert "quiet" in speech["voice_feedback"] and "flat" in speech["voice_feedback"]
+    bad = client.post(f"/api/interviews/{interview['id']}/answers", headers=h, json={
+        "question_id": question["id"], "answer_text": "Again.", "answer_mode": "voice", "volume_db": 5})
+    assert bad.status_code == 422  # loudness is in dBFS, never above 0
 
 
 def test_answers_are_prescored_and_report_gets_a_summary(monkeypatch):

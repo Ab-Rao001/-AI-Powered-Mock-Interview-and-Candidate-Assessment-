@@ -270,6 +270,11 @@ class SpeechAnalysis(Base):
     pace_feedback: Mapped[str] = mapped_column(Text, default="")
     pause_observations: Mapped[str] = mapped_column(Text, default="")
     filler_word_observations: Mapped[str] = mapped_column(Text, default="")
+    # Measured in the browser from the microphone (lib/liveRecorder.js): loudness of speech in dBFS and how much the
+    # pitch moved (standard deviation in semitones). None when the answer was typed or the browser could not measure.
+    volume_db: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pitch_variation: Mapped[float | None] = mapped_column(Float, nullable=True)
+    voice_feedback: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     response: Mapped["InterviewResponse"] = relationship(back_populates="speech")
 

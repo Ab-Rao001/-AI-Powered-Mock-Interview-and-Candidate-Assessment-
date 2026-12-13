@@ -48,14 +48,21 @@ def available() -> bool:
     return settings.whisper_enabled and _load() is not None
 
 
-def transcribe(audio: bytes) -> dict | None:
-    """Transcript plus timing, or None if Whisper is unavailable. Raises ValueError for unreadable audio."""
+PROMPT_CHARS = 600  # Whisper reads at most about 224 tokens of prompt; keep the end, nearest the new audio
+
+
+def transcribe(audio: bytes, prompt: str = "") -> dict | None:
+    """Transcript plus timing, or None if Whisper is unavailable. Raises ValueError for unreadable audio.
+    ``prompt``: text that comes before this audio (the question, the answer so far): Whisper spells the subject's
+    terms and continues the sentence the way the prompt does."""
     model = _load()
     if model is None:
         return None
+    prompt = " ".join(prompt.split())[-PROMPT_CHARS:] or None
     with _lock:  # one transcription at a time: the CPU model is not shared safely across threads
         try:
-            segments, info = model.transcribe(io.BytesIO(audio), language="en", vad_filter=True, word_timestamps=True, beam_size=1)
+            segments, info = model.transcribe(io.BytesIO(audio), language="en", vad_filter=True, word_timestamps=True, beam_size=1,
+                                              initial_prompt=prompt)
             segments = list(segments)
         except Exception as exc:
             raise ValueError("The recording could not be decoded") from exc

@@ -195,6 +195,8 @@ def complete(db: Session, interview: Interview) -> Report:
                 "pace_feedback": question.response.speech.pace_feedback,
                 "clarity_feedback": question.response.speech.clarity_feedback,
                 "filler_word_observations": question.response.speech.filler_word_observations,
+                "pause_observations": question.response.speech.pause_observations,
+                "voice_feedback": question.response.speech.voice_feedback,
             } if question.response.speech else None,
         })
     completed_at = datetime.now(timezone.utc)

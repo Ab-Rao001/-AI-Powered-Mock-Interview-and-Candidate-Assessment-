@@ -21,7 +21,7 @@ import ReportPage from './pages/ReportPage'
 import SettingsPage from './pages/SettingsPage'
 import HelpPage from './pages/HelpPage'
 import AdminPage from './pages/AdminPage'
-import { BookOpenText, ChartBar, Check, ClockCounterClockwise, DownloadSimple, FileText, Gear, House, PlusCircle, Question, ShieldCheck, SignOut } from './components/icons'
+import { BookOpenText, ChartBar, Check, ClockCounterClockwise, DownloadSimple, FileText, Gear, House, PlusCircle, Question, ShieldCheck, SignOut, X } from './components/icons'
 
 // [path, sidebar label, icon, mobile label]
 const NAV = [
@@ -167,7 +167,7 @@ function App() {
     <div className="main-column">
       <header className="topbar"><div className="crumb"><b>{crumbFor(location.pathname)}</b></div><div className="top-actions">{installPrompt && <button className="button secondary install-button" onClick={install} title="Install InterviewAI as an app on this device"><DownloadSimple size={16} aria-hidden="true"/> Install app</button>}<NotificationCenter rows={notifications} onSelect={openNotification}/><button className="button quiet" onClick={logout}><SignOut size={16} aria-hidden="true"/> Sign out</button></div></header>
       <main className="content">
-        {error && <div role="alert" className="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}>×</button></div>}
+        {error && <div role="alert" className="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={16} aria-hidden="true"/></button></div>}
         {busy && !live && <div className="busy-line" role="status"><i /> Working…</div>}
         {live && <LiveProgress key={live.id} progressId={live.id} title={live.title}/>}
         <Routes>

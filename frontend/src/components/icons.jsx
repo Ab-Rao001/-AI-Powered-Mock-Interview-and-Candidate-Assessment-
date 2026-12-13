@@ -3,5 +3,5 @@ export {
   ArrowLeft, ArrowRight, ArrowSquareOut, Bell, BookOpenText, Briefcase, CalendarBlank, ChartBar, ChartLineUp, Check,
   CheckCircle, Circle, ClockCounterClockwise, DownloadSimple, FileText, Gauge, Gear, ListChecks, Microphone, Plus,
   PlusCircle, Question, SealCheck, ShieldCheck, SignOut, Sparkle, Stop, Target, TrendDown, TrendUp, UploadSimple,
-  UsersThree, ArrowClockwise, House, X, Warning,
+  UsersThree, ArrowClockwise, House, X, Trash, Warning,
 } from '@phosphor-icons/react'

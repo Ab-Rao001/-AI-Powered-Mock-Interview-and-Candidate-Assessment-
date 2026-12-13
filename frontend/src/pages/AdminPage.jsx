@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { request } from '../lib/api'
 import { Empty, Field, PageTitle } from '../components/ui'
+import { ClockCounterClockwise, ListChecks, Plus, Question, UsersThree } from '../components/icons'
 
 const TABS = [['overview', 'Overview'], ['users', 'Accounts'], ['roles', 'Job roles'], ['questions', 'Question bank'], ['support', 'Support'], ['audit', 'Audit log']]
 const QUESTION_CATEGORIES = ['Technical', 'Behavioral', 'Coding challenge', 'System design', 'HR / General', 'Role knowledge', 'Case study', 'Government', 'Pakistan Affairs', 'General Knowledge', 'Current Affairs', 'Situational judgment']
 const DIFFICULTIES = ['Beginner', 'Intermediate', 'Advanced']
-const METHOD_LABELS = { model: 'Trained classifier', llm: 'Language model', rules: 'Rule-based fallback' }
+const METHOD_LABELS = { ai: 'AI rubric (language model)', llm: 'AI rubric (language model)', model: 'Trained classifier', rules: 'Rule-based fallback' }
 const fmt = value => value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 
 export default function AdminPage({ user, notify, onError }) {
@@ -81,7 +82,7 @@ function Users({ me, notify, onError }) {
   }
   return <section className="panel">
     <div className="filters"><input value={query} onChange={e => { setQuery(e.target.value); setPage(1) }} placeholder="Search by name or email…" aria-label="Search accounts"/><span>{data ? `${data.total} account${data.total === 1 ? '' : 's'}` : ''}</span></div>
-    {data?.users.length ? <div className="table-wrap"><table><thead><tr><th>ACCOUNT</th><th>JOINED</th><th>INTERVIEWS</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody>
+    {data?.users.length ? <div className="table-wrap"><table><thead><tr><th>Account</th><th>Joined</th><th>Interviews</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       {data.users.map(u => <tr key={u.id}>
         <td><b>{u.full_name}</b><small className="cell-sub">{u.email}</small></td>
         <td>{fmt(u.created_at)}</td>
@@ -92,7 +93,7 @@ function Users({ me, notify, onError }) {
           <button className="text-button" onClick={() => patch(u, { is_admin: !u.is_admin }, u.is_admin ? 'Admin access removed.' : 'Admin access granted.')}>{u.is_admin ? 'Remove admin' : 'Make admin'}</button>
         </div>}</td>
       </tr>)}
-    </tbody></table></div> : <Empty title="No accounts found" text="Try another search."/>}
+    </tbody></table></div> : <Empty icon={UsersThree} title="No accounts found" text="Try another search."/>}
     {data?.pages > 1 && <div className="admin-pager"><button className="button secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button><span>Page {page} of {data.pages}</span><button className="button secondary" disabled={page >= data.pages} onClick={() => setPage(p => p + 1)}>Next</button></div>}
   </section>
 }
@@ -125,9 +126,9 @@ function Roles({ notify, onError }) {
       <div className="setup-footer"><span>Retired roles stay in past interviews and reports.</span><div className="history-actions"><button type="button" className="button secondary" onClick={() => setEditing(null)}>Cancel</button><button className="button primary">Save role</button></div></div>
     </form></section>}
     <section className="panel">
-      <div className="panel-heading"><div><h2>Job roles</h2><p>{roles ? `${roles.filter(r => r.active).length} active of ${roles.length}` : ''}</p></div><button className="button primary" onClick={() => setEditing({ ...EMPTY_ROLE })}>＋ Add role</button></div>
-      {roles?.length ? <div className="table-wrap"><table><thead><tr><th>ROLE</th><th>CATEGORY</th><th>REQUIREMENTS</th><th>INTERVIEWS</th><th>STATUS</th><th/></tr></thead><tbody>
-        {roles.map(r => <tr key={r.id}><td><b>{r.role_name}</b>{r.coding_role && <small className="cell-sub">Coding role</small>}</td><td>{r.category}</td><td><small>{r.requirements || '—'}</small></td><td>{r.interviews}</td><td><span className={`status ${r.active ? 'status-ready' : ''}`}>{r.active ? 'Active' : 'Retired'}</span></td><td><button className="text-button" onClick={() => setEditing({ ...r })}>Edit</button></td></tr>)}
+      <div className="panel-heading"><div><h2>Job roles</h2><p>{roles ? `${roles.filter(r => r.active).length} active of ${roles.length}` : ''}</p></div><button className="button primary" onClick={() => setEditing({ ...EMPTY_ROLE })}><Plus size={16} aria-hidden="true"/> Add role</button></div>
+      {roles?.length ? <div className="table-wrap"><table><thead><tr><th>Role</th><th>Category</th><th>Requirements</th><th>Interviews</th><th>Status</th><th/></tr></thead><tbody>
+        {roles.map(r => <tr key={r.id}><td><b>{r.role_name}</b>{r.coding_role && <small className="cell-sub">Coding role</small>}</td><td className="cap">{r.category}</td><td className="cell-wrap"><small>{r.requirements || '—'}</small></td><td>{r.interviews}</td><td><span className={`status ${r.active ? 'status-ready' : ''}`}>{r.active ? 'Active' : 'Retired'}</span></td><td><button className="text-button" onClick={() => setEditing({ ...r })}>Edit</button></td></tr>)}
       </tbody></table></div> : <div className="loading-card">Loading roles…</div>}
     </section>
   </>
@@ -170,10 +171,10 @@ function Questions({ notify, onError }) {
       <div className="setup-footer"><span>Changes reach new interviews within a minute.</span><div className="history-actions"><button type="button" className="button secondary" onClick={() => setEditing(null)}>Cancel</button><button className="button primary">Save question</button></div></div>
     </form></section>}
     <section className="panel">
-      <div className="filters"><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search questions or topics…" aria-label="Search questions"/><select aria-label="Filter by category" value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{QUESTION_CATEGORIES.map(c => <option key={c}>{c}</option>)}</select><span>{rows ? `${rows.length} question${rows.length === 1 ? '' : 's'}` : ''}</span><button className="button primary" onClick={() => setEditing({ ...EMPTY_QUESTION })}>＋ Add question</button></div>
-      {rows?.length ? <div className="table-wrap"><table><thead><tr><th>QUESTION</th><th>CATEGORY</th><th>ROLES</th><th>STATUS</th><th/></tr></thead><tbody>
-        {rows.map(q => <tr key={q.id}><td><b>{q.question}</b><small className="cell-sub">{[q.topic, q.difficulty].filter(Boolean).join(' · ')}</small></td><td>{q.category}</td><td><small>{q.roles.includes('*') ? 'Every role' : q.roles.join(', ')}</small></td><td><button className={`status ${q.active ? 'status-ready' : ''}`} onClick={() => toggle(q)} title="Click to toggle">{q.active ? 'Active' : 'Inactive'}</button></td><td><button className="text-button" onClick={() => setEditing({ ...q })}>Edit</button></td></tr>)}
-      </tbody></table></div> : rows ? <Empty title="No questions found" text="Try another search or add one."/> : <div className="loading-card">Loading the question bank…</div>}
+      <div className="filters"><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search questions or topics…" aria-label="Search questions"/><select aria-label="Filter by category" value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{QUESTION_CATEGORIES.map(c => <option key={c}>{c}</option>)}</select><span>{rows ? `${rows.length} question${rows.length === 1 ? '' : 's'}` : ''}</span><button className="button primary" onClick={() => setEditing({ ...EMPTY_QUESTION })}><Plus size={16} aria-hidden="true"/> Add question</button></div>
+      {rows?.length ? <div className="table-wrap"><table><thead><tr><th>Question</th><th>Category</th><th>Roles</th><th>Status</th><th/></tr></thead><tbody>
+        {rows.map(q => <tr key={q.id}><td className="cell-wrap cell-question"><b>{q.question}</b><small className="cell-sub">{[q.topic, q.difficulty].filter(Boolean).join(' · ')}</small></td><td className="cap">{q.category}</td><td className="cell-wrap"><small>{q.roles.includes('*') ? 'Every role' : q.roles.join(', ')}</small></td><td><button className={`status ${q.active ? 'status-ready' : ''}`} onClick={() => toggle(q)} title="Click to toggle">{q.active ? 'Active' : 'Inactive'}</button></td><td><button className="text-button" onClick={() => setEditing({ ...q })}>Edit</button></td></tr>)}
+      </tbody></table></div> : rows ? <Empty icon={ListChecks} title="No questions found" text="Try another search or add one."/> : <div className="loading-card">Loading the question bank…</div>}
     </section>
   </>
 }
@@ -181,7 +182,7 @@ function Questions({ notify, onError }) {
 function Support({ onError }) {
   const [rows] = useLoad('/admin/support', onError)
   if (!rows) return <div className="loading-card">Loading messages…</div>
-  return <section className="panel">{rows.length ? rows.map(m => <details key={m.id} className="admin-message"><summary><b>{m.subject}</b><span>{m.email} · {fmt(m.created_at)}</span></summary><p>{m.body}</p></details>) : <Empty title="No support messages" text="Messages sent from Help & support appear here."/>}</section>
+  return <section className="panel">{rows.length ? rows.map(m => <details key={m.id} className="admin-message"><summary><b>{m.subject}</b><span>{m.email} · {fmt(m.created_at)}</span></summary><p>{m.body}</p></details>) : <Empty icon={Question} title="No support messages" text="Messages sent from Help & support appear here."/>}</section>
 }
 
 function Audit({ onError }) {
@@ -190,9 +191,9 @@ function Audit({ onError }) {
   if (!data) return <div className="loading-card">Loading the audit log…</div>
   const pages = Math.max(1, Math.ceil(data.total / 50))
   return <section className="panel">
-    {data.events.length ? <div className="table-wrap"><table><thead><tr><th>WHEN</th><th>WHO</th><th>ACTION</th><th>DETAIL</th></tr></thead><tbody>
+    {data.events.length ? <div className="table-wrap"><table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th></tr></thead><tbody>
       {data.events.map(e => <tr key={e.id}><td>{fmt(e.created_at)}</td><td>{e.actor_email}</td><td><span className="status">{e.action}</span></td><td><small>{Object.entries(e.detail).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join(' · ')}</small></td></tr>)}
-    </tbody></table></div> : <Empty title="No administrative actions yet" text="Changes to accounts, roles and questions will be listed here."/>}
+    </tbody></table></div> : <Empty icon={ClockCounterClockwise} title="No administrative actions yet" text="Changes to accounts, roles and questions will be listed here."/>}
     {pages > 1 && <div className="admin-pager"><button className="button secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Newer</button><span>Page {page} of {pages}</span><button className="button secondary" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>Older</button></div>}
   </section>
 }

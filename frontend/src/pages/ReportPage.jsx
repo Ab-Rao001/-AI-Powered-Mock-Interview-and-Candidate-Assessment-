@@ -37,6 +37,9 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
     {content.topics?.length > 0 && <section className="panel"><div className="panel-heading"><div><h2>Topics covered</h2><p>Average answer score for each topic in this session.</p></div></div>
       {content.topics.map(t => <div className="focus-row" key={t.topic}><div className="focus-label"><span>{t.topic}</span><b>{t.score}%</b></div><div className="meter"><i style={{ width: `${t.score}%` }}/></div></div>)}
     </section>}
+    {content.level_check && <section className="panel"><div className="panel-heading"><div><h2>What your level calls for</h2><p>At {content.level_check.level} level, a strong answer shows {content.level_check.expect}. Coaching from the words you used: not part of your score.</p></div></div>
+      <ul className="level-checks">{content.level_check.checks.map(c => <li key={c.sign} className={c.tip ? 'rare' : 'seen'}><b>{c.sign}</b><span className="level-count">{c.answers} of {c.of} answers</span>{c.tip && <span className="level-tip">{c.tip}</span>}</li>)}</ul>
+    </section>}
     {content.adaptive?.length > 0 && <section className="panel"><div className="panel-heading"><div><h2>How the interview adapted</h2><p>Later questions got harder or easier with how your answers were going, as a real interviewer would.</p></div></div>
       <ul className="improvement-list">{content.adaptive.map(line => <li key={line}>{line}</li>)}</ul>
     </section>}
@@ -53,6 +56,7 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
         {a.scores && <div className="score-chips">{Object.entries(a.scores).map(([name, value]) => <span className="chip" key={name}>{name} {value}</span>)}<span className="chip muted-chip">{METHOD_NAMES[a.method] || METHOD_NAMES.rules}</span></div>}
         {a.comments && <p><b>Feedback:</b> {a.comments}</p>}
         {a.rewrite && <p><b>A stronger answer could:</b> {a.rewrite}</p>}
+        {a.level_tip && <p><b>At your level ({content.experience_level}):</b> {a.level_tip}</p>}
         {a.low_confidence && <p className="muted">The voice transcript had low confidence, so this score may not reflect what you said.</p>}
         {a.speech && <p><b>Speech notes:</b> {a.speech.pace_feedback} {a.speech.clarity_feedback} {a.speech.filler_word_observations} {a.speech.pause_observations && !a.speech.pause_observations.startsWith('Pause timing needs') ? a.speech.pause_observations : ''}</p>}
         {a.speech?.voice_feedback && <p><b>Voice:</b> {a.speech.voice_feedback}</p>}

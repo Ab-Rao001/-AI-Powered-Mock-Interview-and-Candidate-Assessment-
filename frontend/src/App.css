@@ -214,3 +214,10 @@ html{scroll-behavior:smooth}
 .camera-coach{display:grid;gap:8px;padding:0 0 14px;margin-bottom:14px;border-bottom:1px solid var(--line);font-size:11px}.camera-coach>b{font:700 12px Manrope,sans-serif}.camera-coach p{margin:0;line-height:1.5}.self-view{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;background:#1d2a2c;transform:scaleX(-1)}.self-view.hidden{display:none}.camera-check{display:grid;gap:8px;padding:9px 10px;border-radius:9px;background:#edf5f4;color:#3f6a6e}.camera-check ul{margin:0;padding-left:16px;display:grid;gap:3px}.camera-check .button{font-size:11px;padding:7px 10px}.camera-error{color:#a3412f}:root[data-theme=dark] .camera-check{background:#213436;color:#b7c8c6}:root[data-theme=dark] .camera-error{color:#f0a594}
 
 .field-note{font-size:11px;line-height:1.5;margin:-2px 0 12px}
+.level-checks{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.level-checks li{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);border-left-width:3px}
+.level-checks li.seen{border-left-color:var(--green)}
+.level-checks li.rare{border-left-color:#b17c2d}
+.level-checks b{font-size:12px}
+.level-count{font-size:11px;opacity:.75;white-space:nowrap}
+.level-tip{grid-column:1/-1;font-size:11px;opacity:.85}

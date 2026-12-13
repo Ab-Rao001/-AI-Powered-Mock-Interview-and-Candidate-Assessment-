@@ -174,7 +174,7 @@ def test_live_pieces_get_the_question_as_prompt_and_voice_measures_are_kept(monk
 def test_answers_are_prescored_and_report_gets_a_summary(monkeypatch):
     calls = []
 
-    def fake_score(question, response, category):
+    def fake_score(question, response, category, level=""):
         calls.append(response.answer_text)
         return assessment._score_row(response, {f: 70.0 for f, _ in assessment.RUBRIC.values()}, "model", "Good.", "Outline.", False)
     monkeypatch.setattr(reports, "score_answer", fake_score)

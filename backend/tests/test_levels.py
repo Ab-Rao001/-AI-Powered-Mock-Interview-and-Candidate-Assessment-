@@ -96,6 +96,12 @@ def test_a_job_interview_has_an_opening_a_closing_and_the_candidates_questions(m
     assert all(a["question_id"] != ask["id"] for a in report["answers"])  # not scored
     coached = report["candidate_questions"]
     assert coached["questions"] == 2 and "the day-to-day work" in coached["themes"] and "what success looks like" in coached["themes"]
+    check = report["level_check"]  # the student's answers name a project and a course: both signs are seen
+    assert check["level"] == "Student" and check["checks"][0]["answers"] == check["checks"][0]["of"] > 0
+    assert check["checks"][0]["tip"] is None and check["checks"][1]["tip"]  # no "because": explain why
+    assert any(r["title"].startswith("At Student level: explains why") for r in report["recommendations"])
+    assert all("why it works" in a["level_tip"] for a in report["answers"] if a["topic"] != levels.OPENING_TOPIC)
+    assert report["answers"][0]["level_tip"] is None  # the introduction is not judged on these signs
     assert client.get(f"/api/interviews/reports/{done.json()['report_id']}/pdf", headers=h).status_code == 200
 
 
@@ -119,3 +125,55 @@ def test_coaching_for_the_candidates_questions():
     assert any("only about pay" in n for n in money["notes"])
     good = levels.coach_questions("What is the biggest challenge the team faces? How do you measure success in the first six months?")
     assert good["questions"] == 2 and not any("strong question to add" in n for n in good["notes"])
+
+
+def test_feedback_is_pitched_at_the_level_and_the_scale_stays_the_same():
+    senior = levels.feedback_brief("Senior", ENGINEER)
+    assert "leadership" in senior and "same scale for every level" in senior
+    assert "service experience" in levels.feedback_brief("Student", CSS)
+    assert levels.feedback_brief(None, ENGINEER) == "" and levels.level_check(None, ENGINEER, ["x"]) is None
+
+
+def test_the_level_check_reads_what_each_level_should_show():
+    answers = ["I chose Redis instead of a second database because reads were 90% of traffic; p95 fell from 900 ms to 120 ms.",
+               "We follow agile and hold stand-ups.", "I led the migration and decided to ship it behind a flag."]
+    check = levels.level_check("Experienced", ENGINEER, answers)
+    found = {c["sign"]: c["answers"] for c in check["checks"]}
+    assert found == {"Decisions with reasons": 2, "A measurable result": 1, "Ownership of the work": 1}
+    assert all(c["tip"] is None for c in check["checks"])  # each seen in at least a third of the answers
+
+    hands_on = levels.level_check("Senior", ENGINEER, ["I wrote the parser in Rust.", "I fixed the memory leak."])
+    assert all(c["answers"] == 0 and c["tip"] for c in hands_on["checks"])  # no people, impact or trade-offs
+
+    board = levels.level_check("Fresh graduate", CSS, ["The 18th Amendment gave the provinces more autonomy, "
+                                                       "which means health and education are provincial subjects."])
+    assert [c["answers"] for c in board["checks"]] == [1, 1]
+
+
+def test_the_level_shapes_the_feedback_but_never_the_score(monkeypatch):
+    from app.services import assessment
+
+    prompts = []
+    monkeypatch.setattr(assessment, "llm_available", lambda task: True)
+    monkeypatch.setattr(assessment, "complete_json", lambda system, user, **k: prompts.append((k["task"], user)) or None)
+    monkeypatch.setattr(assessment.ml, "answer_off_topic", lambda *a: False)
+    question = SimpleNamespace(question_text="How would you scale a read-heavy API?", reference_points="caching; replicas",
+                               category="Technical", source_title="", source_excerpt="")
+    response = SimpleNamespace(id="r1", answer_text="I would add a cache and read replicas.", transcript_confidence=1.0)
+    brief = levels.feedback_brief("Senior", ENGINEER)
+
+    monkeypatch.setattr(assessment.settings, "answer_scorer", "llm")  # the LLM sets the scores: it is not told the level
+    assessment.score_answer(question, response, "Technical", brief)
+    assert prompts[-1][0] == "evaluation" and "Candidate level" not in prompts[-1][1]
+
+    monkeypatch.setattr(assessment.settings, "answer_scorer", "model")  # the trained model scores; the writer knows the level
+    monkeypatch.setattr(assessment.ml, "answer_label_probabilities", lambda *a: {"correct": 0.7, "partially_correct_incomplete": 0.3})
+    assessment.score_answer(question, response, "Technical", brief)
+    assert prompts[-1][0] == "feedback" and "Candidate level: Senior" in prompts[-1][1]
+
+
+def test_each_answer_gets_the_tip_its_level_needs():
+    assert "led, mentored" in levels.answer_tip("Senior", ENGINEER, "I wrote the parser in Rust.")
+    assert levels.answer_tip("Experienced", ENGINEER, "I led the rewrite and chose Go because p95 fell from 900 ms to 90 ms.") is None
+    assert "rule, law or procedure" in levels.answer_tip("Entry level", CSS, "I would listen to the complainant.")
+    assert levels.answer_tip(None, ENGINEER, "anything") is None

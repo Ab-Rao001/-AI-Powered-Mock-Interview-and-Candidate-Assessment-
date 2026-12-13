@@ -197,3 +197,140 @@ def coach_questions(text: str) -> dict:
     elif "the challenges of the role" not in themes:
         notes.append("Another strong question: \"What is the biggest challenge the team is facing right now?\"")
     return {"questions": count, "themes": themes, "notes": notes}
+
+
+# --- Level-aware feedback -------------------------------------------------------------------------------------------
+# How the feedback writer should pitch comments and the model outline for each level. The score scale is the same for
+# every level (reports stay comparable); only the advice changes.
+_COACH = {
+    "Student": "Suggest examples from coursework, labs or personal projects; never expect work experience.",
+    "Fresh graduate": "Suggest examples from the final-year project or an internship; never expect years of experience.",
+    "Entry level": "Ask for detail from their own first job: what they did themselves, and what they learned.",
+    "Experienced": "Expect decisions with reasons, trade-offs and measurable results; a description of tasks alone is not enough.",
+    "Senior": "Expect leadership of others, strategic judgement and wider impact; a purely hands-on answer is not enough.",
+}
+_GOV_COACH = {
+    "Student": "Suggest Pakistan-specific facts and examples from their subjects; never expect service experience.",
+    "Fresh graduate": "Suggest Pakistan-specific facts and examples from their degree subject; never expect service experience.",
+    "Entry level": "Ask for cases from their first years of work and for the rule or procedure that applied.",
+    "Experienced": "Expect decisions taken in their own service, with the reason, and integrity under pressure.",
+    "Senior": "Expect leadership of a department or district, policy judgement and how they handled a crisis.",
+}
+
+
+def feedback_brief(key: str | None, role) -> str:
+    """A line for the feedback writer, or "" when the level is not known."""
+    level = get(key)
+    if not level:
+        return ""
+    coach = (_GOV_COACH if government(role) else _COACH)[level.key]
+    return (f"Candidate level: {level.key}. A strong answer at this level shows {level.expect}. {coach} "
+            "Use the level only for the comments and the outline; score on the same scale for every level.")
+
+
+# What a strong answer at each level shows, as signs a reader can see in the text (lower case, regular expressions).
+_REASON = r"\b(because|so that|which means|that is why|that's why|in order to|therefore|the reason)\b"
+_DECIDE = r"\b(chose|decided|opted|weighed|preferred)\b|\btrade-?offs?\b|\binstead of\b"
+_RESULT = (r"\b\d+(\.\d+)?\s?(%|percent|ms|milliseconds?|seconds?|minutes?|hours?|days?|weeks?|users?|customers?|requests?"
+           r"|x\b|times\b|crore|lakh|million|thousand)|\bfrom \d[\d,.]* to \d[\d,.]*")
+_PROJECT = (r"\b(projects?|fyp|final[- ]year|course(work)?|assignments?|internships?|interned|labs?|semesters?|thesis"
+            r"|hackathons?|university|degree|society)\b")
+_OWN_WORK = (r"\bi (built|wrote|fixed|implemented|handled|debugged|created|added|tested|resolved|deployed|set up|automated"
+             r"|owned|designed|led|took|dealt with|worked on)\b")
+_LEARNED = r"\b(i learn(ed|t)|lesson|next time|i would now|since then|i improved|i changed how)\b"
+_OWNERSHIP = r"\bi (led|owned|designed|decided|drove|ran|was responsible|took responsibility|took charge)\b"
+_LEAD = (r"\b(my team|the team|mentor(ed|ing)?|coach(ed|ing)|hired|hiring|led (a|the|my)|stakeholders?|cross-team"
+         r"|managers?|juniors?|engineers? (i|we))\b")
+_IMPACT = r"\b(revenue|costs?|customers?|business|strategy|roadmap|organi[sz]ation|company-wide|budget|market)\b"
+_RISK = r"\b(risks?|trade-?offs?|priorit(y|ies|ised|ized)|weighed|instead of|ambiguity|uncertain)\b"
+_PAKISTAN = (r"\b(pakistan|punjab|sindh|balochistan|khyber|kp|gilgit|islamabad|federal|provinc(e|es|ial)|constitution"
+             r"|article \d+|amendment|act\b|ordinance|ministry|nfc|cpec|parliament|senate|supreme court)\b")
+_RULES = r"\b(rules?|procedure|law|policy|regulations?|act\b|code of conduct|sop|notification|esta code)\b"
+_SERVICE = r"\bi (decided|took|implemented|ordered|managed|resolved|handled|dealt with|ensured|coordinated|served)\b"
+_INTEGRITY = r"\b(integrity|merit|transparen\w*|accountab\w*|honest\w*|corruption|rule of law|fair(ly|ness)?)\b"
+_GOV_LEAD = r"\b(department|district|officers?|staff|my team|subordinates?|coordinat\w+|led|supervis\w+)\b"
+_POLICY = r"\b(polic(y|ies)|reforms?|implement\w*|strateg\w+|budget|governance)\b"
+_CRISIS = r"\b(crisis|flood|emergency|disaster|pressure|protest|outbreak|law and order)\b"
+
+# key -> [(sign, pattern, tip when it is rare)]
+_SIGNS = {
+    "Student": [
+        ("A concrete example from a project or course", _PROJECT,
+         "Back each answer with one example from a project, lab or course, and say what you did in it."),
+        ("Explains why, not only what", _REASON, "After each point, add one sentence on why it works or matters."),
+    ],
+    "Fresh graduate": [
+        ("An example from your final-year project or internship", _PROJECT,
+         "Use your final-year project or internship as evidence: what you built, your part, and the result."),
+        ("Explains why, not only what", _REASON, "After each point, add one sentence on why it works or matters."),
+    ],
+    "Entry level": [
+        ("Detail from your own work", _OWN_WORK,
+         "Say what you did yourself (\"I fixed...\", \"I wrote...\"), not only what the team did."),
+        ("What you learned from it", _LEARNED, "End a work example with what you learned or would now do differently."),
+    ],
+    "Experienced": [
+        ("Decisions with reasons", _REASON + "|" + _DECIDE,
+         "Name the decision you made, the option you rejected, and why."),
+        ("A measurable result", _RESULT, "Close each example with a number: time saved, errors cut, users served."),
+        ("Ownership of the work", _OWNERSHIP, "Make your own part clear: what you led, owned or decided."),
+    ],
+    "Senior": [
+        ("Leadership of others", _LEAD, "Show how you led, mentored or aligned people, not only what you built."),
+        ("Business or wider impact", _IMPACT, "Tie your examples to their effect on customers, cost or the organisation."),
+        ("Judgement under trade-offs", _RISK, "Explain the risks and trade-offs you weighed and how you chose."),
+    ],
+}
+_GOV_SIGNS = {
+    "Student": [
+        ("A Pakistan-specific fact or example", _PAKISTAN,
+         "Name a province, institution, constitutional article or recent development in each answer."),
+        ("Reasoning, not only facts", _REASON, "After each fact, add why it matters for Pakistan or for the post."),
+    ],
+    "Fresh graduate": [
+        ("A Pakistan-specific fact or example", _PAKISTAN,
+         "Name a province, institution, constitutional article or recent development in each answer."),
+        ("Reasoning, not only facts", _REASON, "After each fact, add why it matters for Pakistan or for the post."),
+    ],
+    "Entry level": [
+        ("The rule or procedure that applies", _RULES, "Name the rule, law or procedure you would follow, then how you would apply it."),
+        ("An example from your own work", _SERVICE, "Use a case you handled yourself: what happened and what you did."),
+    ],
+    "Experienced": [
+        ("Decisions taken in your service", _SERVICE, "Describe a decision you took in your own service and its result."),
+        ("Integrity and accountability", _INTEGRITY, "Show how merit, fairness or accountability guided what you did."),
+        ("Reasons for your decisions", _REASON, "Give the reason behind each decision, not only the decision."),
+    ],
+    "Senior": [
+        ("Leadership of a department or team", _GOV_LEAD, "Show how you led officers or coordinated departments."),
+        ("Policy and reform", _POLICY, "Connect your examples to a policy you implemented or a reform you led."),
+        ("Handling a crisis or pressure", _CRISIS, "Use a crisis or high-pressure case: your decision and its outcome."),
+    ],
+}
+
+
+def answer_tip(key: str | None, role, answer: str) -> str | None:
+    """For one answer: the first sign of a strong answer at this level that it does not show, as a tip; None when it
+    shows them all or the level is not known. Rule-based and not part of the score."""
+    level = get(key)
+    text = (answer or "").lower()
+    if not level or not text.strip():
+        return None
+    for _, pattern, tip in (_GOV_SIGNS if government(role) else _SIGNS)[level.key]:
+        if not re.search(pattern, text):
+            return tip
+    return None
+
+
+def level_check(key: str | None, role, answers: list[str]) -> dict | None:
+    """How often the answers showed what a strong answer at the candidate's level shows. Rule-based coaching (it reads
+    the words, not their quality) and not part of the score; None when the level or the answers are missing."""
+    level = get(key)
+    texts = [a.lower() for a in answers if a and a.strip()]
+    if not level or not texts:
+        return None
+    checks = []
+    for sign, pattern, tip in (_GOV_SIGNS if government(role) else _SIGNS)[level.key]:
+        found = sum(1 for text in texts if re.search(pattern, text))
+        checks.append({"sign": sign, "answers": found, "of": len(texts), "tip": tip if found * 3 < len(texts) else None})
+    return {"level": level.key, "expect": level.expect, "checks": checks}

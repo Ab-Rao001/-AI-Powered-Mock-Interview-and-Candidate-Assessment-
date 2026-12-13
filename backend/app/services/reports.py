@@ -45,8 +45,13 @@ def _snapshot(question) -> tuple[SimpleNamespace, SimpleNamespace]:
     )
 
 
+def _level(interview) -> str:
+    return levels.feedback_brief(interview.experience_level, interview.role)
+
+
 def prescore(question, interview_type: str) -> None:
     """Start scoring one submitted answer in the background (no database access in the worker)."""
+    level = _level(question.interview)
     q, r = _snapshot(question)
     key = (r.id, hash(r.answer_text))
     with _prescored_lock:
@@ -54,7 +59,7 @@ def prescore(question, interview_type: str) -> None:
             return
         if len(_prescored) >= MAX_PRESCORED:
             _prescored.pop(next(iter(_prescored)))
-        _prescored[key] = _prescore_pool.submit(score_answer, q, r, interview_type)
+        _prescored[key] = _prescore_pool.submit(score_answer, q, r, interview_type, level)
 
 
 def background_score(question, timeout: float = 0) -> float | None:
@@ -78,18 +83,18 @@ def _score_all(interview: Interview) -> list[AnswerScore]:
     # The candidate's own questions for the interviewer are coached, not scored (services/levels.py).
     jobs = [_snapshot(q) for q in interview.questions
             if q.response and q.response.answer_text.strip() and not levels.is_ask_turn(q)]
-    pending = []
+    pending, level = [], _level(interview)
     with _prescored_lock:
         futures = [_prescored.pop((r.id, hash(r.answer_text)), None) for _, r in jobs]
     with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_SCORING, max(1, len(jobs)))) as pool:
         for (q, r), future in zip(jobs, futures):
-            pending.append(future or pool.submit(score_answer, q, r, interview.interview_type))
+            pending.append(future or pool.submit(score_answer, q, r, interview.interview_type, level))
         scores = []
         for (q, r), future in zip(jobs, pending):
             try:
                 scores.append(future.result())
             except Exception:  # a failed background job: score again here
-                scores.append(score_answer(q, r, interview.interview_type))
+                scores.append(score_answer(q, r, interview.interview_type, level))
     return scores
 
 
@@ -101,9 +106,15 @@ def _summary(content: dict) -> dict | None:
         "topics": {t["topic"]: t["score"] for t in content["topics"]},
         "answer_feedback": [a["comments"][:300] for a in content["answers"][:8]],
     }
+    check = content.get("level_check")
+    if check:
+        facts["candidate_level"] = check["level"]
+        facts["a_strong_answer_at_this_level_shows"] = check["expect"]
+        facts["level_signs"] = {c["sign"]: f'{c["answers"]} of {c["of"]} answers' for c in check["checks"]}
     payload = complete_json(
         "You write the summary paragraph of a mock-interview practice report. Use only the facts given. "
-        "In 3-4 sentences: the overall result, the strongest and weakest criteria or topics, and the single most useful next step. "
+        "In 3-4 sentences: the overall result, the strongest and weakest criteria or topics, and the single most useful next step "
+        "(when a candidate level is given, the step that matters most at that level). "
         "Address the candidate as 'you'. Do not judge personality, confidence, honesty, or employability. Return JSON {\"summary\": string}.",
         json.dumps(facts), task="summary", schema=SUMMARY_SCHEMA,
     )
@@ -126,8 +137,10 @@ def clean_summary(text: str, max_sentences: int = 4) -> str:
     return " ".join(sentences[:max_sentences])
 
 
-def _recommendations(interview: Interview, details, topic_scores: dict[str, list[float]]) -> list[dict]:
-    recs = [{"title": f"Improve {d.criterion.lower()}", "detail": TIPS[d.criterion]}
+def _recommendations(interview: Interview, details, topic_scores: dict[str, list[float]], check: dict | None = None) -> list[dict]:
+    level_recs = [{"title": f"At {check['level']} level: {c['sign'][0].lower()}{c['sign'][1:]}", "detail": c["tip"]}
+                  for c in (check or {}).get("checks", []) if c["tip"]][:2]
+    recs = level_recs + [{"title": f"Improve {d.criterion.lower()}", "detail": TIPS[d.criterion]}
             for d in sorted(details, key=lambda d: d.score) if d.score < 70][:3]
     weak_topics = sorted(((sum(v) / len(v), t) for t, v in topic_scores.items() if t), key=lambda x: x[0])
     for average, topic in weak_topics[:2]:
@@ -137,7 +150,7 @@ def _recommendations(interview: Interview, details, topic_scores: dict[str, list
         recs.append({"title": "Name a Pakistan-specific example", "detail": "Mention an institution, constitutional article, or a recent development you can cite a source for."})
     elif interview.interview_type in {"Behavioral", "HR / General"}:
         recs.append({"title": "Practise structured answers", "detail": "Situation, action, then result."})
-    else:
+    elif not level_recs:
         recs.append({"title": "Add a measurable result", "detail": "Include a number, trade-off, or constraint."})
     if all(d.score >= 70 for d in details):
         recs.append({"title": "Raise the difficulty", "detail": "Try an advanced session on the same role."})
@@ -214,6 +227,8 @@ def complete(db: Session, interview: Interview) -> Report:
             "relevance": score.relevance,
             "comments": score.comments,
             "rewrite": score.rewrite,
+            "level_tip": None if question.topic == levels.OPENING_TOPIC else  # an introduction is not judged on these signs
+                levels.answer_tip(interview.experience_level, interview.role, question.response.answer_text),
             "method": score.method,
             "low_confidence": score.low_confidence,
             "speech": {
@@ -228,6 +243,9 @@ def complete(db: Session, interview: Interview) -> Report:
                         if question.response.presence else None,
         })
     completed_at = datetime.now(timezone.utc)
+    check = levels.level_check(interview.experience_level, interview.role,
+                               [q.response.answer_text for q in interview.questions
+                                if q.response and q.response.id in by_response and not levels.is_ask_turn(q)])
     content = {
         "role": interview.role.role_name,
         "role_category": interview.role.category,
@@ -247,13 +265,14 @@ def complete(db: Session, interview: Interview) -> Report:
         "answers": answers,
         "answered": len(answers),
         "unanswered": sum(1 for q in interview.questions if not q.response),
-        "recommendations": _recommendations(interview, details, topic_scores),
+        "recommendations": _recommendations(interview, details, topic_scores, check),
         "scoring_method": method_summary(scores),
         "rubric": [{"criterion": name, "description": desc} for name, (_, desc) in RUBRIC.items()],
         "disclaimer": DISCLAIMER,
         # Camera coaching ("Delivery & presence"): kept apart from the score above, which reads only the answers.
         "presence": presence.summary([q.response.presence for q in interview.questions if q.response]),
         "experience_level": interview.experience_level or None,
+        "level_check": check,
         "candidate_questions": _candidate_questions(interview),
         "adaptive": adaptive.describe(adaptive.summary(interview)) or None,
     }

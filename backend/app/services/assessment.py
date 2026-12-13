@@ -179,8 +179,12 @@ def reported_facts(question) -> str:
     return f"Facts reported by the source ({getattr(question, 'source_title', '') or 'news report'}): {excerpt[:700]}\n"
 
 
-def score_answer(question, response, category: str) -> AnswerScore:
-    """Score one answer. ``question``/``response`` only need plain attributes, so this is thread-safe."""
+def score_answer(question, response, category: str, level: str = "") -> AnswerScore:
+    """Score one answer. ``question``/``response`` only need plain attributes, so this is thread-safe. ``level`` is the
+    candidate-level line (``levels.feedback_brief``), given only to the feedback writer that follows the trained model:
+    an LLM that sets the scores itself is never told the level, because it then scores the same answer differently
+    (seen: 87 as a student, 73 as a senior). The score scale is the same for every level."""
+    level = f"{level}\n" if level else ""
     answer = response.answer_text.strip()
     reference = question.reference_points or ""
     rules = _rule_scores(question, answer)
@@ -212,7 +216,7 @@ def score_answer(question, response, category: str) -> AnswerScore:
             "model; do not change or restate them. Judge only the answer text, never personality, emotion, or employability. "
             "Return JSON {\"comments\": 2-3 sentences of feedback, \"rewrite\": a short model outline of a stronger answer}.",
             f"Category: {category}\nQuestion: {question.question_text}\nKey points: {reference}\n{reported_facts(question)}"
-            f"Answer: {answer[:2500]}\nModel assessment: {comment}", task="feedback", schema=FEEDBACK_SCHEMA,
+            f"{level}Answer: {answer[:2500]}\nModel assessment: {comment}", task="feedback", schema=FEEDBACK_SCHEMA,
         )
         if isinstance(llm, dict):
             if not drifted:  # the off-topic verdict is not the feedback writer's to soften

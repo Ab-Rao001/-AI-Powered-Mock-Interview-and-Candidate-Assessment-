@@ -78,6 +78,12 @@ def write_report_pdf(report_id: str, payload: dict) -> str:
         w.line(f"You asked: {asked['answer'][:600]}")
         for note in asked.get("notes") or []:
             w.line(f"- {note}")
+    check = payload.get("level_check")
+    if check:
+        w.heading(f"What your level calls for ({check['level']})")
+        w.line(f"A strong answer at this level shows {check['expect']}. Coaching from the words used: not part of the score.")
+        for c in check["checks"]:
+            w.line(f"- {c['sign']}: {c['answers']} of {c['of']} answers." + (f" {c['tip']}" if c.get("tip") else ""))
     if payload.get("adaptive"):
         w.heading("How the interview adapted")
         for line in payload["adaptive"]:
@@ -100,6 +106,8 @@ def write_report_pdf(report_id: str, payload: dict) -> str:
             w.line(f"Answer score: {item['average']} ({'AI rubric' if item.get('method') == 'ai' else 'rule-based estimate'})", size=9)
         if item.get("comments"):
             w.line(f"Feedback: {item['comments']}")
+        if item.get("level_tip"):
+            w.line(f"At your level: {item['level_tip']}")
         if item.get("source_title"):
             w.line(f"Reference: {item['source_title']} {item.get('source_url') or ''}", size=9)
         w.line()

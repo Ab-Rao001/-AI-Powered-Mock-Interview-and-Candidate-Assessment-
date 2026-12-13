@@ -205,9 +205,12 @@ QUESTION_SCHEMA = {
 
 def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllabus: Syllabus | None,
               sources: list[ResearchSource], excerpts: list[dict], count: int, news: int = 0,
-              panelist: panel.Member | None = None, asked: list[str] | None = None) -> list[dict] | None:
+              panelist: panel.Member | None = None, asked: list[str] | None = None,
+              retry: bool = True) -> list[dict] | None:
     """``news``: how many of the questions must each come from a different dated news report among ``sources``.
-    ``panelist``: the panel member who asks them, in their voice. ``asked``: questions already in the interview."""
+    ``panelist``: the panel member who asks them, in their voice. ``asked``: questions already in the interview.
+    A question outside the member's part (an HR partner asking a technical question) is refused, and the missing
+    ones are asked for once more (``retry``); anything still missing comes from the member's question bank."""
     source_map = {f"S{i + 1}": s for i, s in enumerate(sources[:6])}
     excerpt_map = {f"M{i + 1}": e for i, e in enumerate(excerpts)}
     research = "\n".join(
@@ -238,7 +241,7 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
                  f"candidates in Pakistan. You are the panel's {panelist.title}, and you ask about {panelist.focus}. "
                  f"Your style: {panelist.style} Mix quick-fire questions that need a one- or two-sentence answer (a fact, a "
                  "definition, a name, a figure) with deeper ones that need analysis, a view defended with reasons, or a "
-                 "decision in a realistic case. ")
+                 "decision in a realistic case. " + (f"{panelist.avoid} " if panelist.avoid else ""))
     else:
         intro = "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
     already = "\n".join(f"- {q}" for q in (asked or [])[-12:])
@@ -262,11 +265,15 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
     if not payload or not isinstance(payload.get("questions"), list):
         return None
     cleaned: list[dict] = []
+    refused: list[str] = []
     for item in payload["questions"]:
         if not isinstance(item, dict):
             continue
         text = re.sub(r"\s+", " ", str(item.get("question") or "")).strip()
         if not 15 <= len(text) <= 500 or any(_jaccard(text, q["question"]) > 0.7 for q in cleaned):
+            continue
+        if panel.technical(panelist, text, role):
+            refused.append(text)  # another member's question (the technical lead's)
             continue
         cites = [c for c in (item.get("cites") or []) if isinstance(c, str)]
         cited_sources = [source_map[c] for c in cites if c in source_map]
@@ -297,7 +304,13 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         })
         if len(cleaned) >= count:
             break
-    return cleaned or None
+    if refused and retry and len(cleaned) < count:
+        log.info("%s: %d technical question(s) refused, asking again", panelist.title, len(refused))
+        again = _from_llm(role, interview, resume, syllabus, sources, excerpts, count - len(cleaned),
+                          news - sum(1 for q in cleaned if q["news"]), panelist=panelist,
+                          asked=(asked or []) + [q["question"] for q in cleaned] + refused, retry=False) or []
+        cleaned += [q for q in again if not any(_jaccard(q["question"], c["question"]) > 0.7 for c in cleaned)]
+    return cleaned[:count] or None
 
 
 def _distinct(items: list[dict], count: int, exclude: list[str]) -> list[dict]:

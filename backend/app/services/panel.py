@@ -12,6 +12,7 @@ once and always ends the way a board ends.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -25,6 +26,7 @@ class Member:
     style: str             # how they ask
     bank: tuple[str, ...]  # question-bank categories used when no model is available
     news: bool = False     # asks about today's news reports
+    avoid: str = ""        # what the member never asks; with it set, technical questions are refused (see technical())
 
 
 GOVERNMENT = (
@@ -70,7 +72,11 @@ COMPANY = (
            "communication, teamwork, conflict, learning from mistakes, career goals and values",
            "Friendly but structured: asks for real examples, with the situation, what the candidate did and the "
            "result.",
-           ("HR / General", "Behavioral")),
+           ("HR / General", "Behavioral"),
+           avoid="You are not the technical interviewer: never ask how a tool, language, framework, database, API or "
+                 "system works, or how the candidate would build or configure something; the technical lead covers "
+                 "that. Ask about the candidate's own behaviour, choices, values and goals, and if a project comes up, "
+                 "ask about the people, the pressure and what they learned, not the technology."),
 )
 
 # Main questions by interview length; cross-questions come on top of these.
@@ -134,6 +140,56 @@ def news_count(role, question_source: str, count: int) -> int:
     if getattr(role, "category", "") != "government" or question_source not in {"role", "mixed"}:
         return 0
     return min(max(1, count // 2), 4)
+
+
+# Words that make a question technical. A member with ``avoid`` set may name one of them in a question about people
+# ("a time a teammate pushed back on your Git workflow"), but a question with two of them, or one and nothing about
+# people or conduct, is the technical lead's.
+TECH_TERMS = frozenset("""
+api apis endpoint endpoints http https rest graphql grpc websocket websockets json xml server servers backend frontend
+database databases sql nosql postgresql postgres mysql mongodb sqlite redis memcached indexes indexing schema orm
+cache caching cached latency throughput scalability scalable microservice microservices docker container containers
+containerize kubernetes k8s ci/cd deploy deployment devops linux aws azure gcp serverless python java javascript
+typescript kotlin swift golang rust php ruby c++ c# html css react angular vue nodejs django flask fastapi flutter
+algorithm algorithms recursion coding debug debugging compiler runtime multithreading concurrency async asynchronous
+git oop encryption authentication authorization oauth jwt firewall tcp udp dns merge
+""".split()) | {"version control", "pull request", "unit test", "unit tests", "data structures"}
+# Requirement words that are not technical, or that an HR question uses in their everyday sense
+# ("your performance review", "onboarding into a new team").
+NOT_TECHNICAL = frozenset({"communication", "empathy", "problem solving", "writing", "prioritization",
+                           "stakeholder management", "teamwork", "leadership", "performance", "security", "metrics",
+                           "onboarding", "monitoring", "networking"})
+# Technical only as a name ("React", "Swift"): "how do you react to criticism" is an HR question.
+AS_NAME_ONLY = frozenset({"react", "swift", "rust", "spring", "go", "rest", "node", "excel"})
+# What an HR question is about: people, conduct and the candidate's own growth.
+_PEOPLE = re.compile(
+    r"\b(team\w*|colleague\w*|manager\w*|senior\w*|client\w*|customer\w*|stakeholder\w*|conflict\w*|disagree\w*|"
+    r"argu\w*|mistake\w*|fail\w*|feedback|critici\w*|pressure|deadline\w*|stress\w*|learn\w*|mentor\w*|"
+    r"communicat\w*|ethic\w*|values?|career|motivat\w*|goals?)\b", re.I)
+
+
+def _terms(role) -> set[str]:
+    """Technical words: the fixed list, plus the role's own skills (its requirements, soft skills left out)."""
+    skills = {s.strip().lower() for part in re.split(r"[,;]", getattr(role, "requirements", "") or "")
+              for s in re.split(r"\s+or\s+", part) if s.strip()}
+    return set(TECH_TERMS) | {s for s in skills if s not in NOT_TECHNICAL and len(s) > 2}
+
+
+def technical(member: Member | None, text: str, role) -> bool:
+    """True when ``member`` should not ask ``text`` because it is a technical question (members with ``avoid``)."""
+    if member is None or not member.avoid:
+        return False
+    lowered = text.lower()
+    hits = 0
+    for term in _terms(role):
+        if term in AS_NAME_ONLY:  # "React", "REST": capitalised, so a name and not the everyday word
+            found = re.search(rf"\b(?:{re.escape(term.capitalize())}|{re.escape(term.upper())})\b", text)
+        elif len(term) >= 9 and term.isalpha():  # a long word by its root: "accessibility" also finds "accessible"
+            found = re.search(rf"\b{term[:7]}\w*", lowered)
+        else:
+            found = re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9+#])", lowered)
+        hits += bool(found)
+    return hits >= 2 or (hits == 1 and not _PEOPLE.search(text))
 
 
 def opening(role) -> dict:

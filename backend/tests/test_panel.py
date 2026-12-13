@@ -204,6 +204,63 @@ def test_cross_question_rejects_a_repeat_and_skips_a_second_level_without_a_mode
     assert questions.cross_question(q, "It settles disputes.", [("Main?", "Answer.")], row, role, 1) is None
 
 
+BACKEND = SimpleNamespace(role_name="Backend Developer", category="technical", requirements="Python, APIs, SQL, PostgreSQL, "
+                          "authentication, testing, caching, Git", interview_type="Technical", difficulty="Intermediate",
+                          question_source="role")
+# Written for the HR partner by the fine-tuned models on 2026-12-13: technical questions, the technical lead's.
+DRIFTED = [
+    "Can you explain how you would use Docker to containerize a Python backend application, and what steps you would take?",
+    "What is the primary purpose of using Redis as a caching layer in a high-traffic application?",
+    "Describe a time when you had to debug a complex issue in a Python backend application.",
+    "How would you design a REST API endpoint for retrieving user data from a PostgreSQL database?",
+    "How do you ensure that your backend code is maintainable over time?",
+    "Describe a situation where you had to optimize frontend performance. What specific techniques did you use?",
+    "How do you handle version control conflicts when working on a frontend project with multiple developers?",
+]
+FRONTEND = SimpleNamespace(requirements="HTML, CSS, JavaScript, React, accessibility, Git, testing, performance, REST APIs")
+HR_QUESTIONS = [
+    "Tell me about a time you disagreed with a teammate in a code review. How did you resolve it?",
+    "How do you react when your work is criticised in front of the team?",
+    "Where do you see your career in five years, and why this company?",
+    "Describe a mistake you made on a project and what you learned from it.",
+    "How do you handle a performance review that you feel is unfair?",
+    "What does our code of conduct mean to you in daily work?",
+    "Tell me about a time a teammate pushed back on your Git workflow. How did you settle it?",
+    "Tell me about a time when you made a mistake in your code that affected users. What did you learn?",
+]
+
+
+def test_the_hr_partner_refuses_technical_questions():
+    hr, lead = panel.member(BACKEND, "hr"), panel.member(BACKEND, "lead")
+    assert all(panel.technical(hr, q, BACKEND) for q in DRIFTED)
+    assert not any(panel.technical(hr, q, BACKEND) for q in HR_QUESTIONS)
+    assert not any(panel.technical(lead, q, BACKEND) for q in DRIFTED)  # the technical lead may ask them
+    assert panel.technical(hr, "How would you set up a React component?", FRONTEND)
+    assert panel.technical(hr, "How do you ensure your work is accessible to users with disabilities?", FRONTEND)
+    assert not panel.technical(hr, "How do you react when a teammate questions your decision?", FRONTEND)
+
+
+def test_refused_hr_questions_are_asked_for_again(monkeypatch):
+    calls = []
+    replies = iter([
+        {"questions": [{"question": DRIFTED[0], "difficulty": "Medium"}, {"question": HR_QUESTIONS[0], "difficulty": "Medium"},
+                       {"question": DRIFTED[3], "difficulty": "Medium"}]},
+        {"questions": [{"question": HR_QUESTIONS[2], "difficulty": "Easy"}, {"question": DRIFTED[1], "difficulty": "Easy"},
+                       {"question": HR_QUESTIONS[3], "difficulty": "Easy"}]},
+    ])
+
+    def model(system, user, task="questions", schema=None, personal=None):
+        calls.append((system, user))
+        return next(replies)
+
+    monkeypatch.setattr(questions, "complete_json", model)
+    out = questions._from_llm(BACKEND, BACKEND, None, None, [], [], 3, panelist=panel.member(BACKEND, "hr"))
+    assert [q["question"] for q in out] == [HR_QUESTIONS[0], HR_QUESTIONS[2], HR_QUESTIONS[3]]
+    assert len(calls) == 2  # one retry, then the member's bank fills any gap
+    assert "never ask how a tool" in calls[0][0] and "Number of questions: 2" in calls[1][1]
+    assert DRIFTED[0] in calls[1][1]  # the refused questions are not to be written again
+
+
 def test_single_interviews_are_unchanged(monkeypatch):
     headers = register("panel-single@example.com")
     monkeypatch.setattr(interviews_router, "llm_available", lambda task: False)

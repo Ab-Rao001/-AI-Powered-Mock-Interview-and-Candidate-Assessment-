@@ -50,6 +50,7 @@
   --shadow-color: rgba(18, 35, 59, .08);
   --shadow: 0 1px 2px rgba(18, 35, 59, .06);
   --focus: 0 0 0 3px rgba(40, 75, 120, .25);
+  --toggle-off: #8C96A8;      /* switch track when off: 3:1 against white */
 
   /* names the older styles use */
   --paper: var(--surface); --tint: var(--subtle); --teal: var(--primary); --teal-dark: var(--primary-hover);
@@ -94,6 +95,7 @@
   --shadow-color: rgba(0, 0, 0, .35);
   --shadow: 0 1px 2px rgba(0, 0, 0, .3);
   --focus: 0 0 0 3px rgba(157, 186, 232, .3);
+  --toggle-off: #56647E;
 }
 
 * { box-sizing: border-box; }

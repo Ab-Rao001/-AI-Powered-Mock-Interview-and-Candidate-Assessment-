@@ -303,3 +303,131 @@ td.cell-question b { font-weight: 500; color: var(--ink); line-height: 1.5; }
 .admin-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .admin-tabs::-webkit-scrollbar { display: none; }
 .admin-tabs button { white-space: nowrap; flex: none; }
+
+/* =====================================================================
+   Shared states and components (audit pass). One place for focus, disabled,
+   active, toggles, disclosure rows and the phone's More menu.
+   ===================================================================== */
+
+/* Focus: one visible ring wherever the keyboard lands */
+:where(button, a, summary, [tabindex], label.role-card):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.sidebar .nav-link:focus-visible, .sidebar .brand:focus-visible, .sidebar .profile-button:focus-visible { outline-color: #fff; outline-offset: -2px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--primary); }
+input[type=checkbox]:focus-visible, input[type=radio]:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; box-shadow: none; }
+
+/* Disabled and read-only */
+.button:disabled, .text-button:disabled { opacity: .5; cursor: not-allowed; }
+input:disabled, select:disabled, textarea:disabled, input[readonly] { background: var(--subtle); color: var(--muted); cursor: not-allowed; }
+input[readonly] { cursor: default; }
+option:disabled { color: var(--faint); }
+
+/* Hover and press */
+.button { transition: background-color .15s, border-color .15s, color .15s; }
+.button:active:not(:disabled) { transform: translateY(1px); }
+.text-button { padding: 2px 0; border: 0; background: none; cursor: pointer; }
+.text-button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+button.check-row { cursor: pointer; text-align: left; width: 100%; }
+button.check-row:hover .chevron { color: var(--ink); }
+button.check-row:hover .check-copy b { color: var(--link); }
+.role-card { transition: border-color .15s, background-color .15s; }
+
+/* Destructive and grouped actions */
+.button.danger-button { color: var(--danger); border-color: var(--line-strong); background: var(--surface); }
+.button.danger-button:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); }
+.row-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+/* Toggle switch: the off state is visible, the focus ring shows on the track */
+.toggle-row i { width: 36px; height: 20px; background: var(--toggle-off); }
+.toggle-row i:after { width: 14px; height: 14px; top: 3px; left: 3px; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); }
+.toggle-row input { width: 36px; height: 20px; }
+.toggle-row input:checked + i:after { transform: translateX(16px); }
+.toggle-row input:focus-visible + i { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--link); }
+.toggle-row:hover input:not(:checked) + i { background: var(--muted); }
+
+/* Disclosure rows (FAQ, answer review, support messages): one chevron style */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+.faq-panel summary, .answer-review summary, .admin-message summary { display: flex; align-items: flex-start; gap: 12px; }
+.faq-panel summary::before, .answer-review summary::before, .admin-message summary::before {
+  content: ''; flex: none; width: 7px; height: 7px; margin: .5em 2px 0 1px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+.faq-panel details[open] > summary::before, .answer-review details[open] > summary::before, .admin-message[open] > summary::before { transform: rotate(45deg); }
+.faq-panel summary:hover, .answer-review summary:hover { color: var(--link); }
+.faq-panel details p { margin-left: 22px; }
+.answer-review .answer-q { flex: 1; min-width: 0; }
+.answer-review summary .answer-score { flex: none; margin-left: auto; padding-left: 12px; font: 500 13px var(--font-mono); }
+.answer-review details > :not(summary) { margin-left: 22px; }
+
+/* Loading */
+.loading-card { border: 1px solid var(--line); border-radius: 12px; font-size: 14px; }
+
+/* Phone bottom bar: five targets plus a More menu */
+.nav-more, .more-sheet, .more-backdrop { display: none; }
+@media (max-width: 760px) {
+  .sidebar .nav-link.nav-secondary { display: none; }
+  .sidebar .nav-more { display: flex; }
+  .nav-link > .nav-label-mobile, .nav-link.selected > .nav-label-mobile { font-size: 11px; }
+  .nav-link .nav-icon { width: 22px; height: 22px; }
+  .more-backdrop { display: block; position: fixed; inset: 0; z-index: 20; background: rgba(11, 22, 38, .4); }
+  .more-sheet {
+    display: grid; position: fixed; left: 10px; right: 10px; bottom: calc(70px + env(safe-area-inset-bottom)); z-index: 21;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px rgba(11, 22, 38, .25);
+  }
+  .more-sheet button { display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 0 14px; border: 0; border-radius: 8px; background: none; font-size: 15px; color: var(--ink); text-align: left; }
+  .more-sheet button svg { color: var(--muted); }
+  .more-sheet button:hover { background: var(--subtle); }
+  .more-sheet button[aria-current=page] { background: var(--primary-soft); color: var(--link); font-weight: 500; }
+  .more-sheet button[aria-current=page] svg { color: var(--link); }
+
+  /* Interview: the question comes first, progress after it */
+  .session-side { order: 1; }
+
+  /* Dashboard plan header wraps instead of squeezing the button */
+  .plan-queue-head { flex-wrap: wrap; }
+}
+.plan-queue-head .button { white-space: nowrap; }
+
+/* History filters */
+.filters { flex-wrap: wrap; }
+.filters > span { white-space: nowrap; }
+.filter-date { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.filter-date input { width: auto; }
+@media (max-width: 760px) { .filter-date { flex: 1 1 45%; } .filter-date input { flex: 1; min-width: 0; } }
+
+/* Practice: keep the step's action in reach on long role lists */
+.setup-panel .setup-footer.sticky { position: sticky; bottom: 0; z-index: 2; background: var(--surface); margin: 20px -24px -24px; padding: 14px 24px; border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; }
+@media (max-width: 760px) { .setup-panel .setup-footer.sticky { bottom: 63px; margin: 16px -16px -18px; padding: 12px 16px; } }
+
+/* Session progress: follow-ups are indented under their question */
+.question-progress.is-followup { padding-left: 14px; }
+.question-progress.is-followup > span { width: 18px; height: 18px; font-size: 11px; }
+.plan-ring { flex-direction: column; }
+.plan-ring b { font: 500 22px/1 var(--font-mono); }
+.plan-ring small { font-size: 12px; margin-top: 2px; }
+.plan-goal .plan-streak { color: var(--muted); }
+.setup-footer > span b { font-weight: 600; color: var(--ink); }
+
+/* Phones: answer header stacks so Record answer stays on one line; date filters share a row */
+@media (max-width: 560px) {
+  .answer-card .panel-heading, .panel-heading:has(.voice-controls) { flex-direction: column; align-items: stretch; gap: 12px; }
+  .voice-controls { justify-content: space-between; }
+  .voice-controls .button { white-space: nowrap; }
+  .filter-date { display: grid; gap: 4px; flex: 1 1 calc(50% - 5px); }
+  .filters > span { flex-basis: 100%; }
+}
+.answer-review summary span.answer-q { font-family: var(--font-sans); font-size: 15px; color: inherit; }
+.answer-review summary span.answer-q .chip { font-size: 12px; }
+
+/* Password field with Show / Hide */
+.password-input { position: relative; display: block; }
+.password-input input { padding-right: 64px; }
+.password-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: none; padding: 6px 8px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--link); }
+.password-toggle:hover { background: var(--subtle); }
+
+/* Tablets and small laptops (sidebar still visible, about 520-800px of content): one column for paired cards */
+@media (max-width: 1050px) {
+  .settings-layout, .help-grid, .report-detail-grid, .plan-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.welcome .button, .page-title > .button { white-space: nowrap; flex: none; }
+@media (max-width: 900px) { .dashboard-grid, .resource-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { request } from '../lib/api'
-import { Field } from '../components/ui'
+import { Field, PasswordInput } from '../components/ui'
 
 export default function AuthScreen({ onAuthenticated, error, clearError }) {
   const navigate = useNavigate()
@@ -119,7 +119,7 @@ export default function AuthScreen({ onAuthenticated, error, clearError }) {
         <form onSubmit={submit}>
           {mode === 'register' && <Field label="Full name"><input name="full_name" required minLength="2" autoComplete="name" value={form.full_name} onChange={set} placeholder="Your name" /></Field>}
           <Field label="Email address"><input type="email" name="email" required autoComplete="email" value={form.email} onChange={set} placeholder="you@example.com" /></Field>
-          {mode !== 'forgot' && <Field label="Password"><input type="password" name="password" required minLength="8" autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'} value={form.password} onChange={set} placeholder="At least 8 characters" /></Field>}
+          {mode !== 'forgot' && <Field label="Password"><PasswordInput name="password" required minLength="8" autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'} value={form.password} onChange={set} placeholder="At least 8 characters" /></Field>}
           {mode === 'register' && <label className="terms-check"><input type="checkbox" required checked={accepted} onChange={e => setAccepted(e.target.checked)} /><span>I agree to the <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a> and the <a href="/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span></label>}
           {security.captcha_required && <div className="captcha-wrap"><div ref={captchaElement} /><small>Protected by Cloudflare Turnstile.</small></div>}
           <button className="button primary full" disabled={busy || (mode === 'reset' && !new URLSearchParams(window.location.search).get('token'))}>{busy ? 'Please wait…' : action}</button>

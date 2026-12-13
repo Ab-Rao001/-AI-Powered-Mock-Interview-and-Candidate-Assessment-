@@ -21,14 +21,15 @@ import ReportPage from './pages/ReportPage'
 import SettingsPage from './pages/SettingsPage'
 import HelpPage from './pages/HelpPage'
 import AdminPage from './pages/AdminPage'
-import { BookOpenText, ChartBar, Check, ClockCounterClockwise, DownloadSimple, FileText, Gear, House, PlusCircle, Question, ShieldCheck, SignOut, X } from './components/icons'
+import { BookOpenText, ChartBar, Check, ClockCounterClockwise, DownloadSimple, FileText, Gear, House, PlusCircle, Question, ShieldCheck, SignOut, X, DotsThreeOutline } from './components/icons'
 
 // [path, sidebar label, icon, mobile label]
 const NAV = [
-  ['/', 'Overview', House, 'Home'], ['/practice', 'New interview', PlusCircle, 'Practice'], ['/history', 'History', ClockCounterClockwise, 'History'],
-  ['/resume', 'CV analyzer', FileText, 'CV'], ['/study', 'Study material', BookOpenText, 'Study'], ['/reports', 'Reports', ChartBar, 'Reports'], ['/settings', 'Settings', Gear, 'Settings'], ['/help', 'Help', Question, 'Help'],
+  ['/', 'Overview', House, 'Home', true], ['/practice', 'New interview', PlusCircle, 'Practice', true], ['/history', 'History', ClockCounterClockwise, 'History', true],
+  ['/resume', 'CV analyzer', FileText, 'CV', false], ['/study', 'Study material', BookOpenText, 'Study', false], ['/reports', 'Reports', ChartBar, 'Reports', true], ['/settings', 'Settings', Gear, 'Settings', false], ['/help', 'Help', Question, 'Help', false],
 ]
-const ADMIN_NAV = ['/admin', 'Admin', ShieldCheck, 'Admin']
+// The fifth field: shown in the phone's bottom bar. The others sit behind its More button, so the bar keeps five readable targets.
+const ADMIN_NAV = ['/admin', 'Admin', ShieldCheck, 'Admin', false]
 const crumbFor = pathname => pathname === '/admin' ? 'Platform admin' : pathname.startsWith('/session/') ? 'Interview session' : /^\/reports\/.+/.test(pathname) ? 'Performance report' : NAV.find(([path]) => path === pathname)?.[1] || 'Workspace'
 
 function App() {
@@ -42,6 +43,7 @@ function App() {
   })
   const [user, setUser] = useState(null)
   const [toast, setToast] = useState('')
+  const [moreOpen, setMoreOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [live, setLive] = useState(null)
   const [installPrompt, setInstallPrompt] = useState(null)
@@ -91,6 +93,12 @@ function App() {
   // oxlint-disable-next-line react/set-state-in-effect
   useEffect(() => { if (token) loadWorkspace() }, [token, loadWorkspace])
   useEffect(() => { if (token) document.title = 'InterviewAI' }, [token])  // the signed-out screens set their own
+  useEffect(() => {
+    if (!moreOpen) return
+    const close = e => { if (e.key === 'Escape') setMoreOpen(false) }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [moreOpen])
   useEffect(() => {
     const root = document.documentElement
     const theme = user?.theme || 'auto'
@@ -156,12 +164,14 @@ function App() {
     ? <LandingPage onNavigate={navigate} />
     : <AuthScreen onAuthenticated={signIn} error={error} clearError={() => setError('')} />
 
+  const navItems = user?.is_admin ? [...NAV, ADMIN_NAV] : NAV
+  const moreSelected = navItems.some(([path, , , , primary]) => !primary && path === location.pathname)
   const openReport = id => navigate(`/reports/${id}`)
   const openInterview = id => navigate(`/session/${id}`)
   return <div className="app-shell">
     <aside className="sidebar">
       <button className="brand" onClick={() => navigate('/')}><span className="brand-mark">IA</span><span>InterviewAI</span></button>
-      <nav>{(user?.is_admin ? [...NAV, ADMIN_NAV] : NAV).map(([path, label, Icon, shortLabel]) => <button key={path} aria-label={label} title={label} aria-current={location.pathname === path ? 'page' : undefined} className={`nav-link ${location.pathname === path ? 'selected' : ''}`} onClick={() => navigate(path)}><Icon className="nav-icon" size={19} weight={location.pathname === path ? 'fill' : 'regular'} aria-hidden="true"/><span className="nav-label-desktop">{label}</span><span className="nav-label-mobile">{shortLabel}</span>{path === '/reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}</nav>
+      <nav>{navItems.map(([path, label, Icon, shortLabel, primary]) => <button key={path} aria-label={label} title={label} aria-current={location.pathname === path ? 'page' : undefined} className={`nav-link ${location.pathname === path ? 'selected' : ''} ${primary ? '' : 'nav-secondary'}`} onClick={() => navigate(path)}><Icon className="nav-icon" size={19} weight={location.pathname === path ? 'fill' : 'regular'} aria-hidden="true"/><span className="nav-label-desktop">{label}</span><span className="nav-label-mobile">{shortLabel}</span>{path === '/reports' && reports.length > 0 && <b>{reports.length}</b>}</button>)}<button className={`nav-link nav-more ${moreSelected ? 'selected' : ''}`} aria-label="More pages" aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(open => !open)}><DotsThreeOutline className="nav-icon" size={19} weight={moreSelected ? 'fill' : 'regular'} aria-hidden="true"/><span className="nav-label-mobile">More</span></button></nav>
       <button className="profile-button" onClick={() => navigate('/settings')}><span className="avatar">{(user?.full_name || 'U').split(' ').map(x => x[0]).slice(0, 2).join('').toUpperCase()}</span><span className="profile-name">{user?.full_name || 'Candidate'}<small>{user?.email}</small></span></button>
     </aside>
     <div className="main-column">
@@ -188,6 +198,7 @@ function App() {
       <footer className="footer">InterviewAI <span>·</span> Practice feedback describes your submitted answers. It is not a hiring decision or a measure of personality. <span>·</span> <a href="/privacy">Privacy</a> <span>·</span> <a href="/terms">Terms</a></footer>
       {user && user.terms_accepted === false && <TermsUpdate onAccepted={setUser} onError={setError} />}
     </div>
+    {moreOpen && <><div className="more-backdrop" onClick={() => setMoreOpen(false)}/><div className="more-sheet" role="menu" aria-label="More pages">{navItems.filter(item => !item[4]).map(([path, label, Icon]) => <button key={path} role="menuitem" aria-current={location.pathname === path ? 'page' : undefined} onClick={() => { setMoreOpen(false); navigate(path) }}><Icon size={20} aria-hidden="true"/>{label}</button>)}</div></>}
     {toast && <div className="toast" role="status"><Check size={16} weight="bold" aria-hidden="true"/> {toast}</div>}
   </div>
 }

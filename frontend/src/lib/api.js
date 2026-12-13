@@ -38,6 +38,10 @@ export const downloadFile = async (path, filename) => {
 }
 
 export const fmtDate = value => value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
+// 'in_progress' -> 'In progress': statuses from the API shown as words.
+export const statusLabel = status => { const text = String(status || '').replace(/_/g, ' '); return text.charAt(0).toUpperCase() + text.slice(1) }
+// 'Dec 13' from '2026-12-13' (a date without a time, read as a calendar day, not UTC midnight).
+export const shortDay = iso => { const [y, m, d] = String(iso || '').split('-').map(Number); return y && m && d ? new Date(y, m - 1, d).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '' }
 export const scoreColor = score => score >= 75 ? 'good' : score >= 55 ? 'mid' : 'low'
 
 /** Value for <input type="datetime-local"> in the user's own timezone (toISOString would give UTC). */

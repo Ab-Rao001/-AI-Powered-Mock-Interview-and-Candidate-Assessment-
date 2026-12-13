@@ -16,8 +16,8 @@ export default function PracticePlan({ refreshKey, onRetry, onStartRecommended, 
     <div className="panel-heading"><div><h2>Your practice plan</h2><p>Built from your own scored answers. Weak answers come back until you master them.</p></div></div>
     <div className="plan-grid">
       <div className="plan-goal">
-        <div className="plan-ring" style={{ '--goal': `${goal * 3.6}deg` }}><b>{plan.this_week}/{plan.weekly_goal}</b><small>this week</small></div>
-        <div><b>{plan.streak_days ? `${plan.streak_days}-day streak` : 'No streak yet'}</b><small>{plan.this_week >= plan.weekly_goal ? 'Weekly goal reached. Well done.' : `${plan.weekly_goal - plan.this_week} more session${plan.weekly_goal - plan.this_week === 1 ? '' : 's'} to reach this week’s goal.`}</small></div>
+        <div className="plan-ring" role="img" aria-label={`${plan.this_week} of ${plan.weekly_goal} sessions this week`} style={{ '--goal': `${goal * 3.6}deg` }}><b>{plan.this_week}</b><small>of {plan.weekly_goal}</small></div>
+        <div><b>{plan.this_week} session{plan.this_week === 1 ? '' : 's'} this week</b><small className="plan-streak">{plan.streak_days ? `${plan.streak_days}-day streak` : 'No streak yet'}</small><small>{plan.this_week >= plan.weekly_goal ? 'Weekly goal reached. Well done.' : `${plan.weekly_goal - plan.this_week} more session${plan.weekly_goal - plan.this_week === 1 ? '' : 's'} to reach this week’s goal.`}</small></div>
       </div>
       <div className="plan-next">
         <b>Recommended next session</b>

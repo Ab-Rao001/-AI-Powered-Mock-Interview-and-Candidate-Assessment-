@@ -72,6 +72,12 @@ def write_report_pdf(report_id: str, payload: dict) -> str:
         w.heading("Preparation recommendations")
         for item in payload["recommendations"]:
             w.line(f"- {item['title']}: {item['detail']}")
+    asked = payload.get("candidate_questions")
+    if asked:
+        w.heading("Your questions for the interviewer (coaching, not scored)")
+        w.line(f"You asked: {asked['answer'][:600]}")
+        for note in asked.get("notes") or []:
+            w.line(f"- {note}")
     presence = payload.get("presence")
     if presence:
         w.heading("Delivery & presence (camera coaching, not part of the score)")

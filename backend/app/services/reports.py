@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import AnswerScore, Interview, InterviewResponse, Notification, Question, Report
-from app.services import panel, presence
+from app.services import levels, panel, presence
 from app.services.assessment import RUBRIC, TIPS, answer_average, band, build_assessment, method_summary, score_answer
 from app.services.llm import complete_json, last_model, llm_available
 from app.services.reports_pdf import write_report_pdf
@@ -59,7 +59,9 @@ def prescore(question, interview_type: str) -> None:
 
 def _score_all(interview: Interview) -> list[AnswerScore]:
     """Use background scores where ready (or running); score the rest in parallel. Workers get plain snapshots."""
-    jobs = [_snapshot(q) for q in interview.questions if q.response and q.response.answer_text.strip()]
+    # The candidate's own questions for the interviewer are coached, not scored (services/levels.py).
+    jobs = [_snapshot(q) for q in interview.questions
+            if q.response and q.response.answer_text.strip() and not levels.is_ask_turn(q)]
     pending = []
     with _prescored_lock:
         futures = [_prescored.pop((r.id, hash(r.answer_text)), None) for _, r in jobs]
@@ -142,6 +144,14 @@ def _previous_attempt(db: Session, question: Question) -> dict | None:
     q, i = max(attempts, key=lambda pair: pair[1].completed_at or datetime.min.replace(tzinfo=timezone.utc))
     return {"average": round(answer_average(q.response.scores[-1]), 1), "answer": q.response.answer_text[:1500],
             "completed_at": i.completed_at.isoformat() if i.completed_at else None, "attempts": len(attempts)}
+
+
+def _candidate_questions(interview: Interview) -> dict | None:
+    """What the candidate asked when invited to ask questions, with coaching notes; None if not reached."""
+    turn = next((q for q in interview.questions if levels.is_ask_turn(q) and q.response), None)
+    if not turn:
+        return None
+    return {"question": turn.question_text, "answer": turn.response.answer_text, **levels.coach_questions(turn.response.answer_text)}
 
 
 def complete(db: Session, interview: Interview) -> Report:
@@ -227,6 +237,8 @@ def complete(db: Session, interview: Interview) -> Report:
         "disclaimer": DISCLAIMER,
         # Camera coaching ("Delivery & presence"): kept apart from the score above, which reads only the answers.
         "presence": presence.summary([q.response.presence for q in interview.questions if q.response]),
+        "experience_level": interview.experience_level or None,
+        "candidate_questions": _candidate_questions(interview),
     }
     # The model-written summary is added in the background (add_summary_later): ~15-60 s on a CPU.
     content["summary"] = {"status": "pending"} if llm_available("summary") else None

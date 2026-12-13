@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.database import SessionLocal
 from app.models import Interview, JobRole, Question, ResearchSource, Resume, Syllabus
-from app.services import panel, progress, question_bank
+from app.services import levels, panel, progress, question_bank
 from app.services.documents import loads
 from app.ml import models as ml
 from app.services.llm import complete_json, local_busy
@@ -245,6 +245,10 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
     else:
         intro = "You write English mock-interview questions for candidates in Pakistan preparing for technical and government interviews. "
     already = "\n".join(f"- {q}" for q in (asked or [])[-12:])
+    level = levels.brief(getattr(interview, "experience_level", ""), role)
+    if cv and count >= 2 and not syllabus_only:
+        rules += (" One question must ask about a specific project, job or achievement named in the CV sections, by name, "
+                  "so the candidate explains their own part in it.")
     payload = complete_json(
         intro + "Use only the provided context for any facts; never state a current event, figure, or date that is not in the context. "
         "Curated background is not current news. Questions must be distinct, relevant to the role, and one question each (no multi-part lists). "
@@ -254,6 +258,7 @@ def _from_llm(role: JobRole, interview: Interview, resume: Resume | None, syllab
         "\"cites\": [labels such as \"S1\" or \"M2\"]}]}.",
         f"Role: {role.role_name} ({role.category})\nRole requirements: {role.requirements}\n"
         f"Interview category: {interview.interview_type}\nTarget difficulty: {interview.difficulty} (mostly at this level)\n"
+        + (f"{level}\n" if level else "")
         + (f"Panel member: {panelist.title}\n" if panelist else "")
         + f"Number of questions: {count}\n"
         + (f"\nAlready asked in this interview (do not repeat or rephrase these):\n{already}\n" if already else "")
@@ -430,6 +435,30 @@ def build_questions(interview: Interview, role: JobRole, resume: Resume | None, 
 STARTER_QUESTIONS = 2  # ready at once; the candidate answers them while the model writes the rest
 
 
+def frame(interview: Interview, role: JobRole) -> tuple[dict | None, dict | None, dict | None]:
+    """The parts of a real interview around a one-interviewer interview's questions (services/levels.py): the
+    opening ("tell me about yourself" for the candidate's level), a closing question when there are five or more
+    questions, and the candidate's own questions at the end of a job interview. Coding challenges, study-material
+    interviews and retries keep to their questions."""
+    if panel.is_panel(interview) or interview.question_source in {"syllabus", "retry"} or interview.interview_type == "Coding challenge":
+        return None, None, None
+    level = getattr(interview, "experience_level", "")
+    closing = levels.closing(role, level) if planned_count(interview) >= 5 else None
+    return levels.opening(role, level), closing, levels.ask_turn(role)
+
+
+def build_single(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None,
+                 sources: list[ResearchSource]) -> list[Question]:
+    """All of a one-interviewer interview's questions at once (no background writing), in the interview's frame."""
+    opening, closing, ask = frame(interview, role)
+    if not opening:
+        return build_questions(interview, role, resume, syllabus, sources)
+    fixed = [item["question"] for item in (opening, closing) if item]
+    core = build_questions(interview, role, resume, syllabus, sources, count=planned_count(interview) - len(fixed),
+                           exclude=fixed, start_index=1)
+    return _rows(interview, [opening], 0) + core + _rows(interview, [i for i in (closing, ask) if i], 1 + len(core))
+
+
 def starter_questions(interview: Interview, role: JobRole, syllabus: Syllabus | None,
                       sources: list[ResearchSource] | None = None) -> list[Question]:
     """The first questions, without a model call: from the study material for syllabus interviews, else the bank,
@@ -443,7 +472,8 @@ def starter_questions(interview: Interview, role: JobRole, syllabus: Syllabus | 
         excerpts = _syllabus_excerpts(syllabus, loads(interview.selected_topics, []), STARTER_QUESTIONS)
         items = _from_syllabus(syllabus, excerpts, interview.difficulty, STARTER_QUESTIONS)
     else:
-        items = _from_bank(role, interview, STARTER_QUESTIONS)
+        opening = frame(interview, role)[0]
+        items = ([opening] if opening else []) + _from_bank(role, interview, STARTER_QUESTIONS + 1)
         reports = [s for s in sources or [] if is_news(s)]
         if reports and news_quota(interview, role, planned_count(interview)):
             items = items[:1] + [_news_question(reports[0], interview.difficulty)] + items[1:]
@@ -485,7 +515,12 @@ def panel_chunks(interview: Interview, role: JobRole, resume: Resume | None, syl
             if len(rows) < n:
                 break  # nothing more to add for this member (no model, and the bank has run out)
     if not any(q.topic == panel.CLOSING_TOPIC for q in asked):
-        yield _rows(interview, [panel.closing(role)], next_index(), chair.key)
+        rows = _rows(interview, [panel.closing(role)], next_index(), chair.key)
+        yield rows
+        asked += rows
+    ask = levels.ask_turn(role)  # a hiring panel ends with the candidate's own questions; a commission board does not
+    if ask and not any(levels.is_ask_turn(q) for q in asked):
+        yield _rows(interview, [ask], next_index(), chair.key)
 
 
 def build_panel(interview: Interview, role: JobRole, resume: Resume | None, syllabus: Syllabus | None,
@@ -516,9 +551,15 @@ def write_rest(interview_id: str) -> None:
         if panel.is_panel(interview):
             _write_panel(db, interview)
             return
+        closing = ask = None
         try:
             existing = [q for q in interview.questions if not q.is_followup]
-            wanted = planned_count(interview) - len(existing)
+            # The frame's closing question and the candidate's questions come after the model's (an interview whose
+            # starters have the opening question was created with the frame).
+            _, closing, ask = frame(interview, interview.role)
+            if not any(q.topic == levels.OPENING_TOPIC for q in existing):
+                closing = ask = None
+            wanted = planned_count(interview) - len(existing) - (1 if closing else 0)
             rows: list[Question] = []
             if wanted > 0:
                 syllabus = db.get(Syllabus, interview.syllabus_id) if interview.syllabus_id else None
@@ -535,6 +576,8 @@ def write_rest(interview_id: str) -> None:
         except Exception:
             log.exception("Writing the remaining questions failed for interview %s", interview_id)
             rows = []
+        last = max([q.order_index for q in interview.questions] + [r.order_index for r in rows], default=-1)
+        rows += _rows(interview, [i for i in (closing, ask) if i], last + 1)
         db.refresh(interview)  # the candidate may have finished or cancelled while the model was writing
         if interview.questions_status == "writing" and interview.status not in {"completed", "cancelled"}:
             for row in rows:

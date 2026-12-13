@@ -8,7 +8,7 @@ import app.main as main
 from app.database import Base, SessionLocal, engine
 from app.models import Interview, Question
 from app.routers import interviews as interviews_router
-from app.services import panel, question_bank, questions
+from app.services import levels, panel, question_bank, questions
 from app.services.seed import seed_roles
 
 client = TestClient(main.app)
@@ -136,7 +136,9 @@ def test_each_block_is_saved_as_soon_as_it_is_written(monkeypatch):
     questions.write_rest(interview["id"])
     assert seen == sorted(seen) and len(set(seen)) == len(seen) > 3  # more questions were saved before each new block
     after = client.get(f"/api/interviews/{interview['id']}", headers=headers).json()
-    assert len(after["questions"]) == panel.question_count(40)
+    # The panel's questions, then the candidate's own questions for the panel (a hiring panel, not a commission board).
+    assert len(after["questions"]) == panel.question_count(40) + 1
+    assert after["questions"][-1]["topic"] == levels.ASK_TOPIC
     assert {q["panelist"] for q in after["questions"]} == {"manager", "lead", "hr"}
 
 
@@ -261,7 +263,7 @@ def test_refused_hr_questions_are_asked_for_again(monkeypatch):
     assert DRIFTED[0] in calls[1][1]  # the refused questions are not to be written again
 
 
-def test_single_interviews_are_unchanged(monkeypatch):
+def test_single_interviews_keep_their_format_in_a_real_interview_frame(monkeypatch):
     headers = register("panel-single@example.com")
     monkeypatch.setattr(interviews_router, "llm_available", lambda task: False)
     created = client.post("/api/interviews", headers=headers, json={
@@ -270,7 +272,10 @@ def test_single_interviews_are_unchanged(monkeypatch):
     }).json()
     assert created["interview_format"] == "single" and created["panel"] == []
     assert created["interview_type"] == "Technical" and all(q["panelist"] == "" for q in created["questions"])
-    assert len(created["questions"]) <= questions.question_count(15)
+    # Opening ("tell me about yourself"), the role's questions, then the candidate's own questions (not scored).
+    assert len(created["questions"]) <= questions.question_count(15) + 1
+    assert created["questions"][0]["topic"] == levels.OPENING_TOPIC
+    assert created["questions"][-1]["topic"] == levels.ASK_TOPIC
 
 
 def test_unknown_format_is_refused():

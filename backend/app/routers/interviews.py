@@ -23,13 +23,13 @@ from app.models import (
     Syllabus,
     User,
 )
-from app.services import panel, presence, progress, reports, transcription
+from app.services import levels, panel, presence, progress, reports, transcription
 from app.services.documents import dumps, loads
 from app.services.llm import llm_available
 from app.services.questions import (
     GOVERNMENT_CATEGORIES,
     build_panel,
-    build_questions,
+    build_single,
     cross_question,
     follow_up,
     planned_count,
@@ -56,6 +56,7 @@ class InterviewIn(BaseModel):
     scheduled_at: datetime | None = None
     start_now: bool = True
     interview_format: str = "single"  # "panel": several members take turns and cross-question (services/panel.py)
+    experience_level: str | None = None  # services/levels.py; the profile's level when not given
 
 
 class PresenceIn(BaseModel):
@@ -183,6 +184,7 @@ def _interview_out(row: Interview, include_questions: bool = False) -> dict:
         "question_count": len([q for q in row.questions if not q.is_followup]),
         "planned_questions": planned_count(row),
         "interview_format": row.interview_format,
+        "experience_level": row.experience_level,
         "panel": panel.describe(row.role) if panel.is_panel(row) and row.role else [],
         "answered_count": answered,
         "syllabus_id": row.syllabus_id,
@@ -293,6 +295,9 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
         raise HTTPException(400, "Unknown coding language")
     if body.interview_format not in {"single", "panel"}:
         raise HTTPException(400, "Unknown interview format")
+    experience = body.experience_level if body.experience_level is not None else (user.experience_level or "")
+    if experience and experience not in levels.KEYS:
+        raise HTTPException(400, "Unknown experience level")
     if len(body.selected_topics) > 24 or any(len(t) > 150 for t in body.selected_topics):
         raise HTTPException(400, "Choose up to 24 topics")
     scheduled_at = body.scheduled_at
@@ -345,6 +350,7 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
         # A panel covers every category; its members' own categories go on their questions.
         interview_type=("Government" if role.category == "government" else "Mixed") if body.interview_format == "panel" else body.interview_type,
         interview_format=body.interview_format,
+        experience_level=experience,
         difficulty=body.difficulty,
         duration_minutes=body.duration_minutes,
         answer_mode=body.answer_mode,
@@ -367,7 +373,7 @@ def _create_interview(body: InterviewIn, user: User, db: Session):
             interview.questions_status = "writing"
     if not questions:
         questions = (build_panel(interview, role, resume, syllabus, sources) if body.interview_format == "panel"
-                     else build_questions(interview, role, resume, syllabus, sources))
+                     else build_single(interview, role, resume, syllabus, sources))
     if not questions:
         raise HTTPException(503, "Questions could not be generated. Try again.")
     progress.step("Saving your interview")
@@ -428,6 +434,7 @@ def retry_questions(body: RetryIn, user: User = Depends(get_current_user), db: S
     interview = Interview(
         user_id=user.id, job_role_id=first.job_role_id, interview_type=first.interview_type, difficulty=first.difficulty,
         duration_minutes=15, answer_mode=body.answer_mode, coding_language=first.coding_language, question_source="retry",
+        experience_level=first.experience_level,
         status="in_progress", started_at=datetime.now(timezone.utc),
         selected_topics=dumps(sorted({q.topic for q in ordered if q.topic})),
     )
@@ -522,7 +529,9 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
     follow = None
     existing_follow = [q for q in row.questions if q.parent_question_id == question.id]
     follow_text = None
-    if panel.is_panel(row):
+    if levels.is_ask_turn(question):
+        pass  # the candidate's own questions: no follow-up, and no score (coached in the report instead)
+    elif panel.is_panel(row):
         # A panel member can press an answer twice; about one cross-question per main question in all.
         depth = panel.depth(question, row.questions)
         pressed = sum(1 for q in row.questions if q.is_followup)
@@ -550,7 +559,8 @@ def submit_answer(interview_id: str, body: AnswerIn, user: User = Depends(get_cu
         db.flush()
         follow = _question_out(follow_q)
     db.commit()
-    reports.prescore(question, row.interview_type)  # scored while the candidate answers the next question
+    if not levels.is_ask_turn(question):
+        reports.prescore(question, row.interview_type)  # scored while the candidate answers the next question
     return {"response_id": response.id, "follow_up": follow}
 
 

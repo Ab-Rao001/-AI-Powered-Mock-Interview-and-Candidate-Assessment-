@@ -8,10 +8,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import JobRole, User
-from app.services import presence
+from app.services import levels, presence
 from app.security import create_access_token, hash_password, verify_password
 
-EXPERIENCE_LEVELS = {"Student", "Fresh graduate", "Entry level", "Experienced"}
+EXPERIENCE_LEVELS = set(levels.KEYS)  # services/levels.py
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
 

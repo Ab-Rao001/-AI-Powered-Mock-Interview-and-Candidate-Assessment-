@@ -1,5 +1,6 @@
 import { fmtDate, scoreColor } from '../lib/api'
 import { PageTitle } from '../components/ui'
+import { levelLabel } from '../lib/levels'
 
 const METHOD_NAMES = { model: 'Trained model', ai: 'AI rubric', rules: 'Rule-based estimate' }
 const methodLabel = m => {
@@ -12,7 +13,7 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
   const content = report
   const method = content.scoring_method
   return <>
-    <PageTitle eyebrow="YOUR PRACTICE REFLECTION" title="Interview report" description={`${content.role || 'Interview'} · ${content.interview_type || ''}${content.difficulty ? ` · ${content.difficulty}` : ''}`} action={<button className="button secondary" onClick={onBack}>← All reports</button>}/>
+    <PageTitle eyebrow="YOUR PRACTICE REFLECTION" title="Interview report" description={`${content.role || 'Interview'} · ${content.interview_type || ''}${content.difficulty ? ` · ${content.difficulty}` : ''}${content.experience_level ? ` · ${levelLabel(content.experience_level)}` : ''}`} action={<button className="button secondary" onClick={onBack}>← All reports</button>}/>
     <section className="report-hero panel">
       <div>
         <div className="eyebrow">OVERALL PRACTICE SCORE{content.overall_band ? ` · ${content.overall_band.toUpperCase()}` : ''}</div>
@@ -35,6 +36,10 @@ export default function ReportPage({ report, onBack, onDownload, onRetry, busy }
     </div>
     {content.topics?.length > 0 && <section className="panel"><div className="panel-heading"><div><h2>Topics covered</h2><p>Average answer score for each topic in this session.</p></div></div>
       {content.topics.map(t => <div className="focus-row" key={t.topic}><div className="focus-label"><span>{t.topic}</span><b>{t.score}%</b></div><div className="meter"><i style={{ width: `${t.score}%` }}/></div></div>)}
+    </section>}
+    {content.candidate_questions && <section className="panel"><div className="panel-heading"><div><h2>Your questions for the interviewer</h2><p>Asking good questions is part of a real interview. Coaching only: not part of your score.</p></div></div>
+      <p><b>You asked:</b> {content.candidate_questions.answer}</p>
+      {content.candidate_questions.notes?.length > 0 && <ul className="improvement-list">{content.candidate_questions.notes.map(note => <li key={note}>{note}</li>)}</ul>}
     </section>}
     {content.presence && <PresenceSection presence={content.presence}/>}
     <section className="panel answer-review"><div className="panel-heading"><div><h2>Answer review</h2><p>Each question, your response, and feedback on it.</p></div></div>

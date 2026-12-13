@@ -1,6 +1,6 @@
 /* InterviewAI service worker: makes the app installable and lets the shell open offline.
  * API responses are never cached: they hold personal data (CVs, answers, reports) and must always be current. */
-const VERSION = 'interviewai-v1'
+const VERSION = 'interviewai-v2'  // bump when a file under /icons/ changes: those are cached by name
 const SHELL = ['/', '/offline.html', '/manifest.webmanifest', '/favicon.svg', '/icons/icon-192.png', '/icons/icon-512.png']
 
 self.addEventListener('install', event => {
@@ -31,7 +31,8 @@ self.addEventListener('fetch', event => {
   }
 
   if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/')) {
-    // Build assets have content hashes in their names, so a cached copy never goes stale.
+    // Build assets have content hashes in their names, so a cached copy never goes stale; icons keep their
+    // names, so a new icon needs a new VERSION above.
     event.respondWith(caches.match(request).then(cached => cached || fetch(request).then(response => {
       if (response.ok) {
         const copy = response.clone()

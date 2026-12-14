@@ -2,6 +2,7 @@
 
 Ollama and Whisper are replaced with stubs, so these tests run without the models installed.
 """
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -225,3 +226,70 @@ def test_wikipedia_requests_carry_a_contact(monkeypatch):
     assert "+https://example.org/project;" in research.user_agent()
     monkeypatch.setattr(settings, "http_contact", "")
     assert "+" not in research.user_agent()
+
+
+def _pending_report(email):
+    """A finished interview whose report summary is still marked "pending"."""
+    h = headers(email)
+    role = next(x for x in client.get("/api/roles", headers=h).json() if x["role_name"] == "Software Engineer")
+    interview = client.post("/api/interviews", headers=h, json={"job_role_id": role["id"], "interview_type": "Technical",
+                                                                  "duration_minutes": 15, "answer_mode": "text", "question_source": "bank"}).json()
+    q = interview["questions"][0]
+    client.post(f"/api/interviews/{interview['id']}/answers", headers=h, json={"question_id": q["id"], "answer_text": "Indexes speed up reads at the cost of slower writes, so I add them for frequent filters."})
+    reports._prescore_pool.submit(lambda: None).result()
+    done = client.post(f"/api/interviews/{interview['id']}/complete", headers=h).json()
+    reports._prescore_pool.submit(lambda: None).result()
+    db = SessionLocal()
+    try:
+        report = db.get(reports.Report, done["report_id"])
+        content = json.loads(report.report_content)
+        content["summary"] = {"status": "pending"}
+        report.report_content = json.dumps(content)
+        db.commit()
+    finally:
+        db.close()
+    return h, done["report_id"]
+
+
+def test_a_failed_summary_does_not_stay_pending(monkeypatch):
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: None)
+    monkeypatch.setattr(reports, "complete_json", lambda *_, **__: None)
+    h, report_id = _pending_report("summary-fail@example.com")
+
+    def broken(content):
+        raise RuntimeError("model crashed")
+    monkeypatch.setattr(reports, "_summary", broken)
+    reports._add_summary(report_id)
+    assert client.get(f"/api/interviews/reports/{report_id}", headers=h).json()["summary"] is None
+
+
+def test_pending_summaries_are_rewritten_or_dropped_at_startup(monkeypatch):
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: None)
+    monkeypatch.setattr(reports, "complete_json", lambda *_, **k: {"summary": "You scored steadily; next, add one concrete example to every answer you give."} if k.get("task") == "summary" else None)
+    monkeypatch.setattr(reports, "last_model", lambda task: "ollama:gemma3:4b")
+    h, report_id = _pending_report("summary-resume@example.com")
+    monkeypatch.setattr(reports, "llm_available", lambda task: True)
+    reports.resume_pending_summaries()
+    reports._prescore_pool.submit(lambda: None).result()
+    assert client.get(f"/api/interviews/reports/{report_id}", headers=h).json()["summary"]["text"].startswith("You scored")
+
+    h, report_id = _pending_report("summary-drop@example.com")
+    monkeypatch.setattr(reports, "llm_available", lambda task: False)
+    reports.resume_pending_summaries()
+    assert client.get(f"/api/interviews/reports/{report_id}", headers=h).json()["summary"] is None
+
+
+def test_an_old_pending_summary_is_not_shown_as_in_progress(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(questions, "complete_json", lambda *_, **__: None)
+    monkeypatch.setattr(reports, "complete_json", lambda *_, **__: None)
+    h, report_id = _pending_report("summary-stale@example.com")
+    assert client.get(f"/api/interviews/reports/{report_id}", headers=h).json()["summary"] == {"status": "pending"}
+    db = SessionLocal()
+    try:
+        report = db.get(reports.Report, report_id)
+        report.generated_at = datetime.now(timezone.utc) - timedelta(minutes=reports.SUMMARY_STALE_MINUTES + 1)
+        db.commit()
+    finally:
+        db.close()
+    assert client.get(f"/api/interviews/reports/{report_id}", headers=h).json()["summary"] is None

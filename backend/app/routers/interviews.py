@@ -698,6 +698,8 @@ def get_report(report_id: str, user: User = Depends(get_current_user), db: Sessi
     if not report or report.assessment.interview.user_id != user.id:
         raise HTTPException(404, "Report not found")
     content = loads(report.report_content, {})
+    if reports.summary_pending(content) and report.generated_at < datetime.now(timezone.utc) - timedelta(minutes=reports.SUMMARY_STALE_MINUTES):
+        content["summary"] = None  # lost while the server was down; the next start writes it again or drops it
     content["id"] = report.id
     content["interview_id"] = report.assessment.interview_id
     content["has_pdf"] = bool(report.pdf_path)

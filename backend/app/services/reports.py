@@ -318,5 +318,51 @@ def _add_summary(report_id: str) -> None:
     except Exception:
         logger.exception("Report summary failed for %s", report_id)
         db.rollback()
+        _drop_pending_summary(db, report_id)
     finally:
         db.close()
+
+
+SUMMARY_STALE_MINUTES = 15  # a summary still "pending" after this was lost (server stopped, model failed)
+
+
+def summary_pending(content: dict) -> bool:
+    return isinstance(content.get("summary"), dict) and content["summary"].get("status") == "pending"
+
+
+def _drop_pending_summary(db: Session, report_id: str) -> None:
+    """After a failed attempt: the report has no summary rather than one that is "being prepared" for ever."""
+    try:
+        report = db.get(Report, report_id)
+        if not report:
+            return
+        content = json.loads(report.report_content or "{}")
+        if summary_pending(content):
+            content["summary"] = None
+            report.report_content = json.dumps(content)
+            db.commit()
+    except Exception:
+        logger.exception("Could not clear the pending summary of %s", report_id)
+        db.rollback()
+
+
+def resume_pending_summaries() -> None:
+    """At startup: summaries that were queued when the server stopped are written again, or dropped when no
+    language model is running."""
+    db = SessionLocal()
+    queue = []
+    try:
+        for report in db.query(Report).filter(Report.report_content.contains('"pending"')).all():
+            content = json.loads(report.report_content or "{}")
+            if not summary_pending(content):
+                continue
+            if llm_available("summary"):
+                queue.append(report.id)
+            else:
+                content["summary"] = None
+                report.report_content = json.dumps(content)
+        db.commit()
+    finally:
+        db.close()
+    for report_id in queue:
+        add_summary_later(report_id)
